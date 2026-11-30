@@ -9026,7 +9026,7 @@ function populateAdminTopicSelect(selectedTopic) {
 // =========================================================================
 // HAWARI OFFICIAL FLASHCARDS CACHE ENGINE (ZERO-EGRESS CLIENT CACHE)
 // =========================================================================
-const FLASHCARDS_CACHE_KEY_PREFIX = "hawari_official_fc_v1_";
+const FLASHCARDS_CACHE_KEY_PREFIX = "hawari_official_fc_v2_";
 
 const OFFICIAL_DERMA_FLASHCARDS = [
     {
@@ -9443,8 +9443,10 @@ function renderFlashcardsView() {
     if (activeCourse === "infection") {
         const hasLegacy = (state.flashcards || []).some(c => ["fc_1", "fc_2", "fc_3", "fc_4", "fc_5"].includes(c.id));
         const has500 = (state.flashcards || []).some(c => String(c.id).startsWith("fc_inf_"));
+        const c349 = (state.flashcards || []).find(c => c.id === "fc_inf_349");
+        const hasLatestOfficial = (state.flashcards || []).some(c => c.id === "fc_inf_549") && (!c349 || String(c349.back).includes("HDCV"));
         
-        if (hasLegacy || !has500 || !state.flashcards || state.flashcards.length === 0) {
+        if (hasLegacy || !has500 || !hasLatestOfficial || !state.flashcards || state.flashcards.length === 0) {
             const official500 = HawariFlashcardsCacheEngine.getOfficialCardsSync("infection");
             
             const uRec = state.currentUser && Array.isArray(state.users)

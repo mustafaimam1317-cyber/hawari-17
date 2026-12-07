@@ -4,3 +4,9 @@ scratch/
 *.log
 k6_*
 load_test_*
+backup_*.json
+exported_live_data.json
+complete_exact_database_dump.json
+parsed_all_past_exams.json
+clean_past_exams_*.json
+app.backup-*.js

@@ -16,8 +16,7 @@
 
 
 import { APP_MARKUP } from './uiTemplate.js';
-import { OFFICIAL_INFECTION_FLASHCARDS } from './official_flashcards_data.js';
-import { renderBattleRoomView } from './battleRoom.js';
+// Heavy modules (official_flashcards_data.js & battleRoom.js) are lazy-loaded on demand for faster first paint.
 
 // ================= SYNCHRONOUS ROOT MOUNTING =================
 // Instantly mounts complete UI DOM markup into <div id="root"> before any other logic runs
@@ -1540,6 +1539,8 @@ async function selectCourseTrack(groupName) {
     state.isQuestionBankLoaded = false;
     state.isInitialSyncComplete = false;
     // Cleanly tear down any active exam or quiz overlays, intervals, and states
+    document.getElementById("video-portal-view")?.classList.add("hidden");
+    if (typeof window !== "undefined" && window.scrollTo) window.scrollTo(0, 0);
     if (testTimerInterval) {
         clearInterval(testTimerInterval);
         testTimerInterval = null;
@@ -1660,6 +1661,9 @@ async function selectCourseTrack(groupName) {
                     fetchGlobalQuestions(groupName),
                     fetchBookLibraryData(groupName)
                 ]);
+                if (groupName === "infection" && window.HawariFlashcardsCacheEngine && typeof window.HawariFlashcardsCacheEngine.ensureOfficialSeedLoaded === "function") {
+                    window.HawariFlashcardsCacheEngine.ensureOfficialSeedLoaded(groupName).catch(() => {});
+                }
                 if (state.currentUser && state.activeView === "generate-test") {
                     renderGenerateTest();
                 }
@@ -1692,10 +1696,7 @@ async function selectCourseTrack(groupName) {
         }, 100);
         setTimeout(async () => {
             try {
-                await Promise.allSettled([
-                    fetchBookLibraryData(groupName),
-                    fetchGrantedUsersList()
-                ]);
+                await fetchBookLibraryData(groupName);
             } catch(e){}
         }, 400);
     }
@@ -1727,9 +1728,15 @@ function switchCourseTrack() {
     // Reset body classes
     document.body.classList.remove("group-infection", "group-dermatology");
 
-    // Complete in-memory state reset for clean course isolation
+    // Clear in-memory & cached course-specific book access lists on switch
     state.users = [];
     state.grantedBookUsers = [];
+    try {
+        ["infection", "dermatology"].forEach(g => {
+            localStorage.removeItem(`hawari_granted_book_users_${g}`);
+            localStorage.removeItem(`hawari_granted_book_users_time_${g}`);
+        });
+    } catch (e) {}
     state.tests = [];
     state.questions = [];
     state.notebookNotes = [];
@@ -1743,13 +1750,15 @@ function switchCourseTrack() {
     // Clean instant boot flag from root
     document.documentElement.classList.remove("instant-boot-active");
 
-    // Show course selector page, hide layout/landing/auth
+    // Show course selector page, hide layout/landing/auth/video-portal
     const selectorPage = document.getElementById("course-selector-page");
     if (selectorPage) selectorPage.classList.remove("hidden");
     
+    document.getElementById("video-portal-view")?.classList.add("hidden");
     document.getElementById("landing-page").classList.add("hidden");
     document.getElementById("auth-overlay").classList.add("hidden");
     document.getElementById("app-layout").classList.add("hidden");
+    if (typeof window !== "undefined" && window.scrollTo) window.scrollTo(0, 0);
 }
 
 document.addEventListener("DOMContentLoaded", () => {
@@ -1802,14 +1811,39 @@ document.addEventListener("DOMContentLoaded", () => {
         });
     }
 
-    // Bind Switch Course button listener
-    const btnSwitchCourse = document.getElementById("btn-switch-course");
-    if (btnSwitchCourse) {
-        btnSwitchCourse.addEventListener("click", () => {
-            if (confirm("Are you sure you want to switch groups? This will end your current session and return to the main selector screen.")) {
-                switchCourseTrack();
+    const btnSelectVideos = document.getElementById("card-select-videos");
+    if (btnSelectVideos) {
+        btnSelectVideos.addEventListener("click", (e) => {
+            if (!e.target.closest("button")) {
+                window.location.hash = "#video-portal";
             }
         });
+    }
+
+    // Bind Switch Course buttons (Sidebar, Landing Page, Auth Screen)
+    const handlePreAuthTrackSwitch = () => {
+        if (state.currentUser) {
+            if (confirm("Are you sure you want to switch groups? This will end your current session and return to the main selector screen.")) {
+                switchCourseTrack();
+                try { history.replaceState(null, "", window.location.pathname); } catch (e) {}
+            }
+        } else {
+            switchCourseTrack();
+            try { history.replaceState(null, "", window.location.pathname); } catch (e) {}
+        }
+    };
+
+    const btnSwitchCourse = document.getElementById("btn-switch-course");
+    if (btnSwitchCourse) {
+        btnSwitchCourse.addEventListener("click", handlePreAuthTrackSwitch);
+    }
+    const btnLandingSwitchCourse = document.getElementById("btn-landing-switch-course");
+    if (btnLandingSwitchCourse) {
+        btnLandingSwitchCourse.addEventListener("click", handlePreAuthTrackSwitch);
+    }
+    const btnAuthSwitchCourse = document.getElementById("btn-auth-switch-course");
+    if (btnAuthSwitchCourse) {
+        btnAuthSwitchCourse.addEventListener("click", handlePreAuthTrackSwitch);
     }
 
     initAppTheme();
@@ -1906,6 +1940,14 @@ function initRouter() {
             return;
         }
 
+        // Ensure video portal overlay is hidden whenever navigating to non-video routes
+        const vpViewEl = document.getElementById("video-portal-view");
+        const wasVpOpen = vpViewEl && !vpViewEl.classList.contains("hidden");
+        if (wasVpOpen) {
+            vpViewEl.classList.add("hidden");
+        }
+        if (typeof window !== "undefined" && window.scrollTo) window.scrollTo(0, 0);
+
         // 2. Direct Course Track Deep Linking
         let targetGroup = null;
         let subView = "";
@@ -1949,7 +1991,11 @@ function initRouter() {
             return;
         }
         if (!state.currentUser) {
-            showAuthOverlay();
+            if (wasVpOpen && !rawHash) {
+                showLandingPage();
+            } else {
+                showAuthOverlay();
+            }
             return;
         }
         
@@ -2072,7 +2118,21 @@ function switchView(viewName) {
     } else if (viewName === "report-task") {
         renderReportTaskStudentView();
     } else if (viewName === "battle-room") {
-        renderBattleRoomView();
+        const brContainer = document.getElementById("battle-room-view");
+        if (brContainer && !window.__battleRoomLoaded) {
+            brContainer.innerHTML = `<div style="padding: 60px 20px; text-align: center; color: var(--text-secondary);"><i class="fa-solid fa-spinner fa-spin" style="font-size: 2rem; color: var(--primary-color); margin-bottom: 12px; display: block;"></i>جاري تحميل ساحة التحدي 1v1...</div>`;
+        }
+        import('./battleRoom.js')
+            .then(mod => {
+                window.__battleRoomLoaded = true;
+                if (mod && typeof mod.renderBattleRoomView === "function") {
+                    mod.renderBattleRoomView();
+                }
+            })
+            .catch(err => {
+                console.error("[BattleRoom] Lazy load error:", err);
+                showToast("خطأ في التحميل", "تعذر تحميل وحدة المعارك، يرجى المحاولة مرة أخرى.", "danger");
+            });
     } else if (viewName === "hawari-book") {
         renderHawariBookView();
     } else if (viewName === "admin-panel") {
@@ -2574,19 +2634,20 @@ async function revalidateQuestionBankVersion(group, cachedVersion) {
 
     try {
         let serverVersion = null;
-        const checkRes = await supabaseRequest(`hawari_global_questions?group_name=eq.${group}&select=group_name,last_updated`);
-        if (checkRes && Array.isArray(checkRes) && checkRes.length > 0) {
-            serverVersion = checkRes[0].last_updated;
-        } else {
-            try {
-                const rpcRes = await supabaseRequest(`rpc/get_question_bank_version`, {
-                    method: "POST",
-                    body: JSON.stringify({ p_group: group })
-                });
-                if (rpcRes !== null && rpcRes !== undefined && !isNaN(Number(rpcRes)) && Number(rpcRes) > 0) {
-                    serverVersion = Number(rpcRes);
-                }
-            } catch (rpcErr) {}
+        try {
+            const rpcRes = await supabaseRequest(`rpc/get_question_bank_version`, {
+                method: "POST",
+                body: JSON.stringify({ p_group: group })
+            });
+            if (rpcRes !== null && rpcRes !== undefined && !isNaN(Number(rpcRes)) && Number(rpcRes) > 0) {
+                serverVersion = Number(rpcRes);
+            }
+        } catch (rpcErr) {}
+        if (!serverVersion) {
+            const checkRes = await supabaseRequest(`hawari_global_questions?group_name=eq.${group}&select=group_name,last_updated`);
+            if (checkRes && Array.isArray(checkRes) && checkRes.length > 0) {
+                serverVersion = checkRes[0].last_updated;
+            }
         }
 
         if (serverVersion && String(serverVersion) !== String(cachedVersion)) {
@@ -4056,6 +4117,7 @@ async function fetchQuizResults(group, forceRefresh = false) {
         if (records && Array.isArray(records)) {
             state.quizResults = records;
             _lastQuizResultsFetch[normalizedGroup] = now;
+            if (forceRefresh) invalidatePublicLeaderboardCache(normalizedGroup);
             try {
                 sessionStorage.setItem(cacheKey, JSON.stringify({ timestamp: now, data: records }));
             } catch (e) {}
@@ -4250,7 +4312,7 @@ async function syncUsersWithCloud(force = false) {
         // Step B: Fallback to direct query if RPC returned null or is pending activation
         if (!cloudRecords) {
             try {
-                const directRes = await supabaseRequest(`hawari_users?group_name=eq.${encodeURIComponent(group)}&select=email,password_hash,role,status,date_registered,display_name,last_updated`);
+                const directRes = await supabaseRequest(`hawari_users?group_name=eq.${encodeURIComponent(group)}&select=email,role,status,date_registered,display_name,last_updated`);
                 if (Array.isArray(directRes)) {
                     cloudRecords = directRes;
                 }
@@ -5079,7 +5141,7 @@ function initAuthFlow() {
                         // Force sync cloud progress and fetch granted book access list to avoid overwriting newer progress
                         await Promise.allSettled([
                             syncUsersWithCloud(),
-                            fetchGrantedUsersList()
+                            fetchGrantedUsersList(true)
                         ]);
                     } catch (e) {
                         console.error("Login sync failed:", e);
@@ -5324,6 +5386,13 @@ function initAuthFlow() {
         clearSupabaseSession();
         localStorage.removeItem(`hawari_jwt_${currentTrack}`);
         localStorage.removeItem("hawari_jwt_token");
+        state.grantedBookUsers = [];
+        try {
+            ["infection", "dermatology"].forEach(g => {
+                localStorage.removeItem(`hawari_granted_book_users_${g}`);
+                localStorage.removeItem(`hawari_granted_book_users_time_${g}`);
+            });
+        } catch (e) {}
 
         // DRM Security: Purge decrypted in-memory buffers while retaining AES-GCM 256 encrypted vault on user's device
         if (typeof HawariPdfStorageEngine !== "undefined" && HawariPdfStorageEngine.clearMemoryCache) {
@@ -5711,60 +5780,138 @@ function renderDashboard() {
     }
 }
 
-function renderPublicLeaderboard() {
+const _publicLeaderboardInflight = {};
+const PUBLIC_LEADERBOARD_TTL_MS = 15 * 60 * 1000;
+
+function invalidatePublicLeaderboardCache(group = state.activeGroup) {
+    const cleanGroup = (group || "infection").toLowerCase().trim();
+    try {
+        localStorage.removeItem(`hawari_public_leaderboard_v1_${cleanGroup}_time`);
+    } catch (e) {}
+}
+
+async function fetchPublicLeaderboardTop3(group = state.activeGroup, forceRefresh = false) {
+    const cleanGroup = (group || "infection").toLowerCase().trim();
+    const cacheKey = `hawari_public_leaderboard_v1_${cleanGroup}`;
+    const timeKey = `${cacheKey}_time`;
+    const now = Date.now();
+
+    if (!forceRefresh) {
+        const lastFetch = Number(localStorage.getItem(timeKey)) || 0;
+        if (lastFetch > 0 && (now - lastFetch < PUBLIC_LEADERBOARD_TTL_MS)) {
+            try {
+                const cached = JSON.parse(localStorage.getItem(cacheKey) || "null");
+                if (Array.isArray(cached)) return cached;
+            } catch (e) {}
+        }
+    }
+
+    if (_publicLeaderboardInflight[cleanGroup]) {
+        return _publicLeaderboardInflight[cleanGroup];
+    }
+
+    _publicLeaderboardInflight[cleanGroup] = supabaseRequest("rpc/get_public_leaderboard_top3", {
+        method: "POST",
+        body: JSON.stringify({ p_group: cleanGroup })
+    }).then(rows => {
+        if (Array.isArray(rows)) {
+            try {
+                localStorage.setItem(cacheKey, JSON.stringify(rows));
+                localStorage.setItem(timeKey, String(Date.now()));
+            } catch (e) {}
+            if (state.activeView === "dashboard" && (state.activeGroup || "infection").toLowerCase().trim() === cleanGroup) {
+                renderPublicLeaderboard(true);
+            }
+            return rows;
+        }
+        return null;
+    }).catch(err => {
+        console.warn("[Leaderboard] RPC fetch notice:", err);
+        return null;
+    }).finally(() => {
+        delete _publicLeaderboardInflight[cleanGroup];
+    });
+
+    return _publicLeaderboardInflight[cleanGroup];
+}
+
+function renderPublicLeaderboard(skipRpcRefresh = false) {
     const container = document.getElementById("dashboard-leaderboard-container");
     if (!container) return;
 
+    const cleanGroup = (state.activeGroup || "infection").toLowerCase().trim();
+    const cacheKey = `hawari_public_leaderboard_v1_${cleanGroup}`;
+    const timeKey = `${cacheKey}_time`;
+
+    let cachedServerTop3 = null;
+    try {
+        const raw = localStorage.getItem(cacheKey);
+        if (raw) {
+            const parsed = JSON.parse(raw);
+            if (Array.isArray(parsed)) cachedServerTop3 = parsed;
+        }
+    } catch (e) {}
+
+    if (!skipRpcRefresh) {
+        const lastFetch = Number(localStorage.getItem(timeKey)) || 0;
+        if (!cachedServerTop3 || (Date.now() - lastFetch >= PUBLIC_LEADERBOARD_TTL_MS)) {
+            fetchPublicLeaderboardTop3(cleanGroup).catch(() => {});
+        }
+    }
+
     container.innerHTML = "";
 
-    const leaderboardData = [];
+    let activeList = [];
+    if (Array.isArray(cachedServerTop3) && cachedServerTop3.length > 0) {
+        activeList = cachedServerTop3;
+    } else {
+        const leaderboardData = [];
+        state.users.forEach(user => {
+            if (user.status !== "approved") return;
 
-    state.users.forEach(user => {
-        if (user.status !== "approved") return;
+            const solvedPracticeCount = (user.questions || []).filter(q => q.status === "correct" || q.status === "incorrect").length;
 
-        const solvedPracticeCount = (user.questions || []).filter(q => q.status === "correct" || q.status === "incorrect").length;
-
-        let quizSolvedCount = 0;
-        let quizScoreSum = 0;
-        state.quizResults.forEach(res => {
-            if (res.email === user.email && res.status === "completed") {
-                quizSolvedCount++;
-                quizScoreSum += res.score;
-            }
-        });
-
-        let examSolvedCount = 0;
-        let examScoreSum = 0;
-        if (user.reportTaskProgress) {
-            Object.keys(user.reportTaskProgress).forEach(rtId => {
-                const progress = user.reportTaskProgress[rtId];
-                if (progress && progress.completed) {
-                    examSolvedCount++;
-                    examScoreSum += progress.score || 0;
+            let quizSolvedCount = 0;
+            let quizScoreSum = 0;
+            state.quizResults.forEach(res => {
+                if (res.email === user.email && res.status === "completed") {
+                    quizSolvedCount++;
+                    quizScoreSum += res.score;
                 }
             });
-        }
 
-        const totalSolved = solvedPracticeCount + quizSolvedCount + examSolvedCount;
-        const totalGradedCount = quizSolvedCount + examSolvedCount;
-        const avgGradedScore = totalGradedCount > 0 
-            ? Math.round((quizScoreSum + examScoreSum) / totalGradedCount) 
-            : 0;
+            let examSolvedCount = 0;
+            let examScoreSum = 0;
+            if (user.reportTaskProgress) {
+                Object.keys(user.reportTaskProgress).forEach(rtId => {
+                    const progress = user.reportTaskProgress[rtId];
+                    if (progress && progress.completed) {
+                        examSolvedCount++;
+                        examScoreSum += progress.score || 0;
+                    }
+                });
+            }
 
-        const rankScore = totalSolved + (avgGradedScore * 10);
+            const totalSolved = solvedPracticeCount + quizSolvedCount + examSolvedCount;
+            const totalGradedCount = quizSolvedCount + examSolvedCount;
+            const avgGradedScore = totalGradedCount > 0 
+                ? Math.round((quizScoreSum + examScoreSum) / totalGradedCount) 
+                : 0;
 
-        leaderboardData.push({
-            email: user.email,
-            displayName: user.displayName || "",
-            totalSolved: totalSolved,
-            avgScore: avgGradedScore,
-            rankScore: rankScore
+            const rankScore = totalSolved + (avgGradedScore * 10);
+
+            leaderboardData.push({
+                email: user.email,
+                displayName: user.displayName || "",
+                totalSolved: totalSolved,
+                avgScore: avgGradedScore,
+                rankScore: rankScore
+            });
         });
-    });
 
-    leaderboardData.sort((a, b) => b.rankScore - a.rankScore);
-
-    const activeList = leaderboardData.filter(item => item.totalSolved > 0);
+        leaderboardData.sort((a, b) => b.rankScore - a.rankScore);
+        activeList = leaderboardData.filter(item => item.totalSolved > 0);
+    }
 
     if (activeList.length === 0) {
         container.innerHTML = `
@@ -5781,8 +5928,8 @@ function renderPublicLeaderboard() {
         const div = document.createElement("div");
         div.style.cssText = "display: flex; justify-content: space-between; align-items: center; padding: 10px 12px; background: var(--bg-primary); border-radius: 8px; border: 1px solid var(--border-color);";
 
-        let nameToShow = item.displayName;
-        if (!nameToShow) {
+        let nameToShow = item.displayName || item.emailPrefix || "";
+        if (!nameToShow && item.email) {
             const parts = item.email.split("@");
             const first = parts[0];
             if (first.length > 3) {
@@ -5791,6 +5938,7 @@ function renderPublicLeaderboard() {
                 nameToShow = first + "***@" + parts[1];
             }
         }
+        const safeName = typeof sanitizeHTML === "function" ? sanitizeHTML(nameToShow) : nameToShow;
 
         let rankBadge = "";
         if (index === 0) {
@@ -5804,7 +5952,7 @@ function renderPublicLeaderboard() {
         div.innerHTML = `
             <div style="display: flex; align-items: center; gap: 12px;">
                 ${rankBadge}
-                <span style="font-weight:600; color: var(--text-primary); font-size: 0.95rem;">${nameToShow}</span>
+                <span style="font-weight:600; color: var(--text-primary); font-size: 0.95rem;">${safeName}</span>
             </div>
             <div style="display: flex; gap: 15px; font-size: 0.85rem; color: var(--text-secondary); font-weight: 500;">
                 <span>Solved: <strong style="color:var(--primary-color);">${item.totalSolved}</strong></span>
@@ -6726,6 +6874,7 @@ async function submitActiveTest() {
         }
         
         state.activeTest = null;
+        invalidatePublicLeaderboardCache();
         saveStateToStorage();
         syncUsersWithCloud().catch(err => console.warn("[Sync] Test submit cloud sync deferred:", err));
         
@@ -6787,6 +6936,7 @@ async function submitActiveTest() {
         testObj.reviewData = reviewData;
 
         state.activeTest = null;
+        invalidatePublicLeaderboardCache();
         saveStateToStorage();
         syncUsersWithCloud().catch(err => console.warn("[Sync] Test submit cloud sync deferred:", err));
 
@@ -9143,7 +9293,7 @@ const HawariFlashcardsCacheEngine = {
         }
 
         const fallback = (group === "infection")
-            ? (window.OFFICIAL_INFECTION_FLASHCARDS || (typeof OFFICIAL_INFECTION_FLASHCARDS !== "undefined" ? OFFICIAL_INFECTION_FLASHCARDS : []))
+            ? (window.OFFICIAL_INFECTION_FLASHCARDS || [])
             : (window.OFFICIAL_DERMA_FLASHCARDS || OFFICIAL_DERMA_FLASHCARDS || []);
 
         if (fallback && fallback.length > 0) {
@@ -9151,6 +9301,40 @@ const HawariFlashcardsCacheEngine = {
             return fallback;
         }
         return [];
+    },
+
+    _seedLoadPromises: {},
+    async ensureOfficialSeedLoaded(course = (state.activeGroup || "infection").toLowerCase()) {
+        const group = (course || "infection").toLowerCase();
+        if (group !== "infection") {
+            return this.getOfficialCardsSync(group);
+        }
+        const existing = this.getOfficialCardsSync("infection");
+        const c349 = Array.isArray(existing) ? existing.find(c => c && c.id === "fc_inf_349") : null;
+        const isLatest = Array.isArray(existing) && existing.some(c => c && c.id === "fc_inf_549") && (!c349 || String(c349.back).includes("HDCV"));
+        if (isLatest) {
+            return existing;
+        }
+        if (this._seedLoadPromises[group]) {
+            return this._seedLoadPromises[group];
+        }
+        this._seedLoadPromises[group] = import('./official_flashcards_data.js')
+            .then(mod => {
+                const cards = (mod && mod.OFFICIAL_INFECTION_FLASHCARDS) || window.OFFICIAL_INFECTION_FLASHCARDS || [];
+                if (Array.isArray(cards) && cards.length > 0) {
+                    window.OFFICIAL_INFECTION_FLASHCARDS = cards;
+                    this.setCachedCards("infection", cards);
+                }
+                return cards;
+            })
+            .catch(err => {
+                console.warn("[FlashcardsCache] Lazy seed load error:", err);
+                return existing || [];
+            })
+            .finally(() => {
+                delete this._seedLoadPromises[group];
+            });
+        return this._seedLoadPromises[group];
     },
 
     async getOfficialCards(course = (state.activeGroup || "infection").toLowerCase()) {
@@ -9447,7 +9631,21 @@ function renderFlashcardsView() {
         const hasLatestOfficial = (state.flashcards || []).some(c => c.id === "fc_inf_549") && (!c349 || String(c349.back).includes("HDCV"));
         
         if (hasLegacy || !has500 || !hasLatestOfficial || !state.flashcards || state.flashcards.length === 0) {
-            const official500 = HawariFlashcardsCacheEngine.getOfficialCardsSync("infection");
+            let official500 = HawariFlashcardsCacheEngine.getOfficialCardsSync("infection");
+            const c349Seed = Array.isArray(official500) ? official500.find(c => c && c.id === "fc_inf_349") : null;
+            const seedIsLatest = Array.isArray(official500) && official500.some(c => c && c.id === "fc_inf_549") && (!c349Seed || String(c349Seed.back).includes("HDCV"));
+            if (!seedIsLatest) {
+                const fcContainer = document.getElementById("flashcards-study-container") || document.getElementById("fc-card-front");
+                if (fcContainer && (!state.flashcards || state.flashcards.length === 0)) {
+                    fcContainer.innerText = "Loading 549 official flashcards...";
+                }
+                HawariFlashcardsCacheEngine.ensureOfficialSeedLoaded("infection").then((loaded) => {
+                    if (Array.isArray(loaded) && loaded.length > 0 && state.activeView === "flashcards") {
+                        renderFlashcardsView();
+                    }
+                });
+                if (!official500 || official500.length === 0) return;
+            }
             
             const uRec = state.currentUser && Array.isArray(state.users)
                 ? state.users.find(u => u.email && u.email.toLowerCase() === state.currentUser.email.toLowerCase())
@@ -10715,6 +10913,13 @@ function loadUserSpecificProgress(email) {
     // Load or initialize flashcards with zero-egress official curriculum caching & SM-2 merge
     const activeCourse = (state.activeGroup || "infection").toLowerCase();
     const officialBase = HawariFlashcardsCacheEngine.getOfficialCardsSync(activeCourse);
+    if (activeCourse === "infection" && (!officialBase || !officialBase.some(c => c && c.id === "fc_inf_549"))) {
+        HawariFlashcardsCacheEngine.ensureOfficialSeedLoaded("infection").then(() => {
+            if (state.currentUser && state.activeView === "flashcards") {
+                renderFlashcardsView();
+            }
+        }).catch(() => {});
+    }
     
     // Purge legacy placeholder cards (fc_1 to fc_5)
     const rawUserCards = Array.isArray(user.flashcards) 
@@ -12827,6 +13032,10 @@ async function dbDelete(table, idQuery) {
 window.handleVideoPortalRouting = async function(hash) {
     const selectorPage = document.getElementById("course-selector-page");
     if (selectorPage) selectorPage.classList.add("hidden");
+    const landingPage = document.getElementById("landing-page");
+    if (landingPage) landingPage.classList.add("hidden");
+    const authOverlay = document.getElementById("auth-overlay");
+    if (authOverlay) authOverlay.classList.add("hidden");
     const appLayout = document.getElementById("app-layout");
     if (appLayout) appLayout.classList.add("hidden");
     const activeQuizOverlay = document.getElementById("active-quiz-overlay");
@@ -12834,6 +13043,7 @@ window.handleVideoPortalRouting = async function(hash) {
 
     const vpView = document.getElementById("video-portal-view");
     vpView.classList.remove("hidden");
+    if (typeof window !== "undefined" && window.scrollTo) window.scrollTo(0, 0);
 
     // Clear sub-panels
     document.getElementById("vp-auth-panel").classList.add("hidden");
@@ -12852,8 +13062,14 @@ window.handleVideoPortalRouting = async function(hash) {
 
 
 
-        const courses = await dbGet("hawari_video_courses", `id=eq.${courseId}`);
-        if (courses.length === 0) {
+        let courses = await supabaseRequest("rpc/vp_get_public_courses_rpc", {
+            method: "POST",
+            body: JSON.stringify({ p_course_id: courseId })
+        });
+        if (!Array.isArray(courses)) {
+            courses = await dbGet("hawari_video_courses", `id=eq.${courseId}`);
+        }
+        if (!Array.isArray(courses) || courses.length === 0) {
             showToast("Course Deleted", "The course associated with this link is deleted.", "danger");
             window.location.hash = "#video-portal";
             return;
@@ -12871,7 +13087,7 @@ window.handleVideoPortalRouting = async function(hash) {
         // Save targeted parameter in registration dataset
         document.getElementById("vp-subscribe-form").dataset.courseId = courseId;
 
-    } else if (hash === "video-portal") {
+    } else if (hash === "video-portal" || hash === "videos") {
         // Restore header visibility
         const header = document.getElementById("vp-header");
         if (header) header.style.display = "flex";
@@ -12926,22 +13142,29 @@ window.initVideoPortal = function() {
         userDisplay.onclick = async () => {
             if (!vpState.currentUser || vpState.currentUser.role !== "student") return;
 
-            // Fetch all approved requests for this student email
-            const list = await dbGet("hawari_video_requests", `email=eq.${vpState.currentUser.email}&status=eq.approved`);
-            if (list.length <= 1) {
+            // Fetch all approved requests + course metadata via SECURITY DEFINER RPC (RLS-safe)
+            let list = await supabaseRequest("rpc/vp_student_session_rpc", {
+                method: "POST",
+                body: JSON.stringify({ p_email: vpState.currentUser.email })
+            });
+            let courses = null;
+            if (!Array.isArray(list)) {
+                list = await dbGet("hawari_video_requests", `email=eq.${vpState.currentUser.email}&status=eq.approved`);
+                courses = await dbGet("hawari_video_courses");
+            }
+            if (!Array.isArray(list) || list.length <= 1) {
                 showToast("No Other Courses", "You are not registered in any other approved courses.", "info");
                 return;
             }
-
-            // Fetch all course records
-            const courses = await dbGet("hawari_video_courses");
             
             const modal = document.getElementById("vp-student-course-modal");
             const listContainer = document.getElementById("vp-student-modal-courses-list");
             listContainer.innerHTML = "";
 
             list.forEach(req => {
-                const course = courses.find(c => c.id === req.course_id);
+                const course = Array.isArray(courses)
+                    ? courses.find(c => c.id === req.course_id)
+                    : (req.course_id ? { id: req.course_id, name: req.course_name || req.course_id, start_date: req.start_date, end_date: req.end_date } : null);
                 if (!course) return;
 
                 const btn = document.createElement("button");
@@ -12996,7 +13219,18 @@ window.initVideoPortal = function() {
 
                     if (!req.device_token) {
                         req.device_token = localToken;
-                        await dbPost("hawari_video_requests", req);
+                        const bindRes = await supabaseRequest("rpc/vp_student_session_rpc", {
+                            method: "POST",
+                            body: JSON.stringify({
+                                p_email: vpState.currentUser.email,
+                                p_course_id: course.id,
+                                p_device_token: localToken,
+                                p_bind_device: true
+                            })
+                        });
+                        if (!bindRes || bindRes.exists === false) {
+                            await dbPost("hawari_video_requests", req);
+                        }
                     }
 
                     // Perform the switch
@@ -13029,12 +13263,16 @@ window.initVideoPortal = function() {
             return;
         }
 
-        // A. Admin / Instructor Check
-        let existingUser = state.users.find(u => u.email === email);
+        // A. Admin / Instructor Check (supports direct #video-portal entry from /)
+        const hashedInputPassword = sha256Sync(password);
+        let existingUser = (state.users || []).find(u => u.email && u.email.toLowerCase() === email);
         if (existingUser && (existingUser.role === "admin" || existingUser.role === "instructor")) {
             let authed = false;
-            if (existingUser.password && sha256Sync(password) === existingUser.password) {
+            if (existingUser.password && hashedInputPassword === existingUser.password) {
                 authed = true;
+                if (!(await getValidSupabaseAccessToken())) {
+                    await loginToSupabaseAuth(email, password, false).catch(() => {});
+                }
             } else {
                 const session = await loginToSupabaseAuth(email, password);
                 if (session && session.access_token) authed = true;
@@ -13046,94 +13284,111 @@ window.initVideoPortal = function() {
                 window.handleVideoPortalRouting("video-portal");
                 return;
             }
-        }
-
-        // B. Course Instructor / Assistant Check
-        const courses = await dbGet("hawari_video_courses");
-        const instCourse = courses.find(c => c.instructor_email === email && c.instructor_password === password);
-        if (instCourse) {
-            vpState.currentUser = { email, role: "instructor", course_id: instCourse.id };
-            vpState.activeCourse = instCourse;
-            showToast("Welcome Instructor", `Logged in to manage ${instCourse.name}.`, "success");
-            window.location.hash = "#video-portal";
-            window.handleVideoPortalRouting("video-portal");
-            return;
-        }
-
-        const asstCourse = courses.find(c => c.assistant_email === email && c.assistant_password === password);
-        if (asstCourse) {
-            vpState.currentUser = { email, role: "assistant", course_id: asstCourse.id };
-            vpState.activeCourse = asstCourse;
-            showToast("Welcome Assistant", `Logged in to assist in managing ${asstCourse.name}.`, "success");
-            window.location.hash = "#video-portal";
-            window.handleVideoPortalRouting("video-portal");
-            return;
-        }
-
-        // C. Student Request Check
-        const requests = await dbGet("hawari_video_requests", `email=eq.${email}`);
-        if (requests.length > 0) {
-            const hashedInputPassword = sha256Sync(password);
-            const req = requests.find(r => r.password_hash === hashedInputPassword);
-            if (req) {
-                if (req.status === "blocked") {
-                    showToast("Blocked Account", "Your access to this course has been blocked.", "danger");
+        } else {
+            try {
+                const admCheck = await supabaseRequest("rpc/verify_student_credentials", {
+                    method: "POST",
+                    body: JSON.stringify({ p_email: email, p_password_hash: hashedInputPassword, p_group: "infection" })
+                });
+                if (admCheck && admCheck.success && (admCheck.role === "admin" || admCheck.role === "instructor")) {
+                    if (!(await getValidSupabaseAccessToken())) {
+                        await loginToSupabaseAuth(email, password, false).catch(() => {});
+                    }
+                    vpState.currentUser = { email, role: "admin" };
+                    showToast("Welcome Admin", "Logged in to Video Portal Administrator dashboard.", "success");
+                    window.location.hash = "#video-portal";
+                    window.handleVideoPortalRouting("video-portal");
                     return;
                 }
-                if (req.status !== "approved") {
-                    showToast("Pending Approval", "Your registration request is still waiting for approval.", "warning");
+            } catch (admErr) {}
+        }
+
+        // B & C. Server-Side Video Portal Authentication (Instructor / Assistant / Student)
+        const deviceMap = {};
+        try {
+            for (let i = 0; i < localStorage.length; i++) {
+                const k = localStorage.key(i);
+                if (k && k.startsWith("vp_device_") && k !== "vp_device_default") {
+                    const cid = k.slice("vp_device_".length);
+                    const val = localStorage.getItem(k);
+                    if (cid && val) deviceMap[cid] = val;
+                }
+            }
+        } catch (e) {}
+
+        let defaultToken = "";
+        if (window.AndroidBridge && typeof window.AndroidBridge.getDeviceToken === "function") {
+            defaultToken = window.AndroidBridge.getDeviceToken();
+        } else {
+            defaultToken = localStorage.getItem("vp_device_default") || "";
+            if (!defaultToken) {
+                defaultToken = "dev_" + Math.random().toString(36).substring(2) + Date.now();
+                localStorage.setItem("vp_device_default", defaultToken);
+            }
+        }
+
+        try {
+            const authRes = await supabaseRequest("rpc/vp_authenticate_rpc", {
+                method: "POST",
+                body: JSON.stringify({
+                    p_email: email,
+                    p_password: password,
+                    p_password_hash: hashedInputPassword,
+                    p_device_token: defaultToken,
+                    p_device_map: deviceMap
+                })
+            });
+
+            if (authRes && authRes.success) {
+                if (authRes.role === "instructor") {
+                    vpState.currentUser = { email, role: "instructor", course_id: authRes.course.id };
+                    vpState.activeCourse = authRes.course;
+                    showToast("Welcome Instructor", `Logged in to manage ${authRes.course.name}.`, "success");
+                    window.location.hash = "#video-portal";
+                    window.handleVideoPortalRouting("video-portal");
                     return;
                 }
-
-                // Check Course dates before device fingerprint logic
-                const targCourse = courses.find(c => c.id === req.course_id);
-                if (targCourse) {
-                    const now = Date.now();
-                    if (targCourse.start_date && new Date(targCourse.start_date).getTime() > now) {
-                        showToast("Course Not Started", `This course begins on: ${targCourse.start_date}.`, "warning");
-                        return;
-                    }
-                    if (targCourse.end_date && new Date(targCourse.end_date).getTime() < now) {
-                        showToast("Course Expired", "The access period for this course has ended.", "danger");
-                        return;
-                    }
-                }
-
-                // Single Device fingerprint check
-                let localToken = "";
-                if (window.AndroidBridge && typeof window.AndroidBridge.getDeviceToken === "function") {
-                    localToken = window.AndroidBridge.getDeviceToken();
-                } else {
-                    localToken = localStorage.getItem(`vp_device_${req.course_id}`);
-                    if (!localToken) {
-                        localToken = "dev_" + Math.random().toString(36).substring(2) + Date.now();
-                        localStorage.setItem(`vp_device_${req.course_id}`, localToken);
-                    }
-                }
-
-                if (req.device_token && req.device_token !== localToken) {
-                    showToast("Device Mismatch", "Only 1 device is allowed. This account is registered on another device.", "danger");
+                if (authRes.role === "assistant") {
+                    vpState.currentUser = { email, role: "assistant", course_id: authRes.course.id };
+                    vpState.activeCourse = authRes.course;
+                    showToast("Welcome Assistant", `Logged in to assist in managing ${authRes.course.name}.`, "success");
+                    window.location.hash = "#video-portal";
+                    window.handleVideoPortalRouting("video-portal");
                     return;
                 }
-
-                // If device_token was empty, update it in DB
-                if (!req.device_token) {
-                    req.device_token = localToken;
-                    await dbPost("hawari_video_requests", req);
+                if (authRes.role === "student" && authRes.user && authRes.course) {
+                    const boundToken = authRes.bound_device_token || defaultToken;
+                    if (boundToken && authRes.course.id) {
+                        localStorage.setItem(`vp_device_${authRes.course.id}`, boundToken);
+                    }
+                    vpState.currentUser = {
+                        email,
+                        role: "student",
+                        course_id: authRes.course.id,
+                        name: authRes.user.name,
+                        student_code: authRes.user.student_code,
+                        phone: authRes.user.phone,
+                        id: authRes.user.id
+                    };
+                    vpState.activeCourse = authRes.course;
+                    showToast("Welcome Student", `Logged in to ${authRes.course.name}.`, "success");
+                    window.location.hash = "#video-portal";
+                    window.handleVideoPortalRouting("video-portal");
+                    return;
                 }
-                if (localToken && !localToken.startsWith("dev_")) {
-                    // Cache the local token
-                    localStorage.setItem(`vp_device_${req.course_id}`, localToken);
-                }
-
-                vpState.currentUser = { email, role: "student", course_id: req.course_id, name: req.name, student_code: req.student_code, phone: req.phone, id: req.id };
-                vpState.activeCourse = targCourse;
-
-                showToast("Welcome Student", `Logged in to ${targCourse.name}.`, "success");
-                window.location.hash = "#video-portal";
-                window.handleVideoPortalRouting("video-portal");
+            } else if (authRes && authRes.error && authRes.code !== "invalid") {
+                const toastType = (authRes.code === "pending" || authRes.code === "not_started") ? "warning" : "danger";
+                const toastTitle = authRes.code === "blocked" ? "Blocked Account"
+                    : authRes.code === "pending" ? "Pending Approval"
+                    : authRes.code === "not_started" ? "Course Not Started"
+                    : authRes.code === "expired" ? "Course Expired"
+                    : authRes.code === "device_mismatch" ? "Device Mismatch"
+                    : "Login Notice";
+                showToast(toastTitle, authRes.error, toastType);
                 return;
             }
+        } catch (vpAuthErr) {
+            console.warn("[VideoPortal] Auth RPC warning:", vpAuthErr);
         }
 
         showToast("Invalid Credentials", "Incorrect email or password.", "danger");
@@ -13154,47 +13409,27 @@ window.initVideoPortal = function() {
             return;
         }
 
-        // Verify if they are already registered for this course
-        const existing = await dbGet("hawari_video_requests", `email=eq.${email}&course_id=eq.${form.dataset.courseId}`);
-        if (existing.length > 0) {
-            const currentReq = existing[0];
-            if (currentReq.status === "approved") {
-                showToast("Already Approved", "Your account is already approved for this course. Please log in.", "warning");
-                return;
+        // Submit registration via Zero-Trust server RPC
+        const subRes = await supabaseRequest("rpc/vp_submit_request_rpc", {
+            method: "POST",
+            body: JSON.stringify({
+                p_course_id: form.dataset.courseId,
+                p_name: name,
+                p_email: email,
+                p_phone: phone,
+                p_student_code: code || "",
+                p_password_hash: sha256Sync(password)
+            })
+        });
+        if (!subRes || subRes.success === false) {
+            if (subRes && subRes.code === "already_approved") {
+                showToast("Already Approved", subRes.error, "warning");
+            } else {
+                showToast("Error", (subRes && subRes.error) || "Could not submit registration request.", "danger");
             }
-            
-            // Allow updating the pending/blocked request by reusing its ID
-            const payload = {
-                id: currentReq.id,
-                course_id: form.dataset.courseId,
-                name: name,
-                email: email,
-                phone: phone,
-                student_code: code || "",
-                password_hash: sha256Sync(password),
-                status: "pending", // Reset to pending for review
-                device_token: "", // Clear fingerprint to allow fresh login
-                created_at: currentReq.created_at || new Date().toLocaleDateString()
-            };
-            await dbPost("hawari_video_requests", payload);
-            showToast("Success", "Registration details updated. Waiting for admin approval.", "success");
-        } else {
-            // Create a brand new request
-            const payload = {
-                id: `req_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
-                course_id: form.dataset.courseId,
-                name: name,
-                email: email,
-                phone: phone,
-                student_code: code || "",
-                password_hash: sha256Sync(password),
-                status: "pending",
-                device_token: "",
-                created_at: new Date().toLocaleDateString()
-            };
-            await dbPost("hawari_video_requests", payload);
-            showToast("Success", "Registration submitted. Waiting for admin approval.", "success");
+            return;
         }
+        showToast("Success", subRes.updated ? "Registration details updated. Waiting for admin approval." : "Registration submitted. Waiting for admin approval.", "success");
         
         // Show success block with option to register another student
         const subPanel = document.getElementById("vp-subscribe-panel");
@@ -14262,8 +14497,20 @@ async function renderStudentPlaylist() {
             `;
             
             item.onclick = async () => {
-                const checkReq = await dbGet("hawari_video_requests", `email=eq.${vpState.currentUser.email}&course_id=eq.${vpState.activeCourse.id}`);
-                if (checkReq.length === 0 || checkReq[0].status !== "approved") {
+                let sessRes = await supabaseRequest("rpc/vp_student_session_rpc", {
+                    method: "POST",
+                    body: JSON.stringify({
+                        p_email: vpState.currentUser.email,
+                        p_course_id: vpState.activeCourse.id
+                    })
+                });
+                if (!sessRes || sessRes.isNetworkError || typeof sessRes.exists !== "boolean") {
+                    const checkReq = await dbGet("hawari_video_requests", `email=eq.${vpState.currentUser.email}&course_id=eq.${vpState.activeCourse.id}`);
+                    sessRes = (Array.isArray(checkReq) && checkReq.length > 0)
+                        ? { exists: true, status: checkReq[0].status, device_token: checkReq[0].device_token }
+                        : { exists: false };
+                }
+                if (!sessRes.exists || sessRes.status !== "approved") {
                     showToast("Access Revoked", "Your account has been deactivated or blocked.", "danger");
                     document.getElementById("btn-vp-exit").click();
                     return;
@@ -14393,16 +14640,24 @@ async function checkSessionValidity() {
         const email = vpState.currentUser.email;
         const courseId = vpState.currentUser.course_id;
         
-        // Fetch current status from database
-        const checkReq = await dbGet("hawari_video_requests", `email=eq.${email}&course_id=eq.${courseId}`);
-        if (checkReq.length === 0) {
+        // Fetch current status via SECURITY DEFINER RPC (with dbGet fallback for local mode)
+        let req = await supabaseRequest("rpc/vp_student_session_rpc", {
+            method: "POST",
+            body: JSON.stringify({ p_email: email, p_course_id: courseId })
+        });
+        if (!req || req.isNetworkError || typeof req.exists !== "boolean") {
+            const checkReq = await dbGet("hawari_video_requests", `email=eq.${email}&course_id=eq.${courseId}`);
+            req = (Array.isArray(checkReq) && checkReq.length > 0)
+                ? { exists: true, status: checkReq[0].status, device_token: checkReq[0].device_token }
+                : { exists: false };
+        }
+        if (!req.exists) {
             await wipeSessionAndData("Account deleted by administrator.");
             return false;
         }
-        
-        const req = checkReq[0];
+
         if (req.status !== "approved") {
-            await wipeSessionAndData("Account is no longer active (status: " + req.status.toUpperCase() + ").");
+            await wipeSessionAndData("Account is no longer active (status: " + String(req.status || "").toUpperCase() + ").");
             return false;
         }
         
@@ -14879,15 +15134,62 @@ function isUserBookAuthorized(user) {
     return getBookAccessLevel(user).isFullGrant;
 }
 
-// Fetch Granted Users List from Supabase Table hawari_book_access (Scoped per course)
+// Fetch Granted Users List / Per-Student Access Check (Zero stale 24h lockout + minimal egress)
 async function fetchGrantedUsersList(forceRefresh = false) {
+    const group = (state.activeGroup || "infection").toLowerCase().trim();
     const cacheKey = getGroupKey("hawari_granted_book_users");
     const timeKey = getGroupKey("hawari_granted_book_users_time");
     const now = Date.now();
 
+    const currentUser = state.currentUser;
+    const isAdmin = isUserAdmin(currentUser);
+
+    // Per-student lightweight RPC path (~80 bytes): never locks student out for 24h
+    if (currentUser && currentUser.email && !isAdmin) {
+        const cleanEmail = currentUser.email.trim().toLowerCase();
+        const lastFetch = Number(localStorage.getItem(timeKey)) || 0;
+        let cachedList = [];
+        try {
+            const raw = localStorage.getItem(cacheKey);
+            if (raw) {
+                const parsed = JSON.parse(raw);
+                if (Array.isArray(parsed)) cachedList = parsed;
+            }
+        } catch (e) {}
+
+        const alreadyCachedGranted = cachedList.some(e => String(e).trim().toLowerCase() === cleanEmail);
+        const ttl = alreadyCachedGranted ? (15 * 60 * 1000) : (30 * 1000);
+
+        if (!forceRefresh && lastFetch > 0 && (now - lastFetch < ttl)) {
+            state.grantedBookUsers = cachedList;
+            return state.grantedBookUsers;
+        }
+
+        try {
+            const res = await supabaseRequest("rpc/check_book_access_rpc", {
+                method: "POST",
+                body: JSON.stringify({ p_email: cleanEmail, p_group: group })
+            });
+            if (res && typeof res.granted === "boolean") {
+                let nextList = cachedList.filter(e => String(e).trim().toLowerCase() !== cleanEmail);
+                if (res.granted) {
+                    nextList.push(cleanEmail);
+                }
+                state.grantedBookUsers = nextList;
+                localStorage.setItem(cacheKey, JSON.stringify(nextList));
+                localStorage.setItem(timeKey, String(Date.now()));
+                return state.grantedBookUsers;
+            }
+        } catch (e) {
+            console.warn("[FullGrant] check_book_access_rpc fallback:", e.message);
+        }
+        state.grantedBookUsers = cachedList;
+        return state.grantedBookUsers;
+    }
+
     if (!forceRefresh) {
         const lastFetch = Number(localStorage.getItem(timeKey)) || 0;
-        if (now - lastFetch < 24 * 60 * 60 * 1000) {
+        if (now - lastFetch < 60 * 1000) {
             const cached = localStorage.getItem(cacheKey);
             if (cached) {
                 try {
@@ -14902,39 +15204,66 @@ async function fetchGrantedUsersList(forceRefresh = false) {
     }
 
     try {
-        const rows = await supabaseRequest("hawari_book_access?select=email,status");
-        const activeTag = `::${state.activeGroup}`;
-        if (rows && Array.isArray(rows)) {
-            const filtered = [];
-            rows.forEach(r => {
-                if (!r || !r.email) return;
-                const em = r.email.trim().toLowerCase();
-                if (em.endsWith(activeTag.toLowerCase())) {
-                    const pureEmail = em.slice(0, -activeTag.length).trim().toLowerCase();
-                    if (pureEmail && !filtered.includes(pureEmail)) filtered.push(pureEmail);
-                } else if (!em.includes("::") && state.activeGroup === "infection") {
-                    // Backward-compatibility: Untagged legacy rows belong to infection
-                    if (!filtered.includes(em)) filtered.push(em);
+        let fetchedList = null;
+        if (isAdmin && currentUser && currentUser.email) {
+            try {
+                const rpcRes = await supabaseRequest("rpc/admin_book_access_rpc", {
+                    method: "POST",
+                    body: JSON.stringify({
+                        p_admin_email: currentUser.email.trim().toLowerCase(),
+                        p_admin_hash: currentUser.password || "",
+                        p_action: "list",
+                        p_target_email: "",
+                        p_group: group
+                    })
+                });
+                if (rpcRes && rpcRes.success && Array.isArray(rpcRes.emails)) {
+                    fetchedList = rpcRes.emails;
                 }
-            });
-            state.grantedBookUsers = filtered;
-            localStorage.setItem(getGroupKey("hawari_granted_book_users"), JSON.stringify(state.grantedBookUsers));
-            localStorage.setItem(getGroupKey("hawari_granted_book_users_time"), String(Date.now()));
+            } catch (rpcErr) {
+                console.warn("[FullGrant] admin_book_access_rpc list fallback:", rpcErr);
+            }
+        }
+
+        if (Array.isArray(fetchedList)) {
+            state.grantedBookUsers = fetchedList;
+            localStorage.setItem(cacheKey, JSON.stringify(state.grantedBookUsers));
+            localStorage.setItem(timeKey, String(Date.now()));
         } else {
-            // Anti-flicker: Never wipe existing authorized users if network returns non-array
-            const cached = localStorage.getItem(getGroupKey("hawari_granted_book_users"));
-            if (cached) {
-                try {
-                    const parsed = JSON.parse(cached);
-                    if (Array.isArray(parsed) && parsed.length > 0) {
-                        state.grantedBookUsers = parsed;
+            const rows = await supabaseRequest("hawari_book_access?select=email,status");
+            const activeTag = `::${group}`;
+            if (rows && Array.isArray(rows)) {
+                const filtered = [];
+                rows.forEach(r => {
+                    if (!r || !r.email) return;
+                    const em = r.email.trim().toLowerCase();
+                    if (em.endsWith(activeTag.toLowerCase())) {
+                        const pureEmail = em.slice(0, -activeTag.length).trim().toLowerCase();
+                        if (pureEmail && !filtered.includes(pureEmail)) filtered.push(pureEmail);
+                    } else if (!em.includes("::") && group === "infection") {
+                        // Backward-compatibility: Untagged legacy rows belong to infection
+                        if (!filtered.includes(em)) filtered.push(em);
                     }
-                } catch (parseErr) {}
+                });
+                state.grantedBookUsers = filtered;
+                localStorage.setItem(cacheKey, JSON.stringify(state.grantedBookUsers));
+                localStorage.setItem(timeKey, String(Date.now()));
+            } else {
+                // Anti-flicker: Never wipe existing authorized users if network returns non-array
+                const cached = localStorage.getItem(cacheKey);
+                if (cached) {
+                    try {
+                        const parsed = JSON.parse(cached);
+                        if (Array.isArray(parsed) && parsed.length > 0) {
+                            state.grantedBookUsers = parsed;
+                        }
+                    } catch (parseErr) {}
+                }
             }
         }
     } catch (e) {
         console.warn("[FullGrant] Could not fetch hawari_book_access table:", e.message);
-        const cached = localStorage.getItem(getGroupKey("hawari_granted_book_users"));
+        const cached = localStorage.getItem(cacheKey);
         if (cached) {
             try {
                 const parsed = JSON.parse(cached);
@@ -14979,27 +15308,47 @@ function renderGrantedUsersList() {
 async function grantBookAccess(email) {
     if (!email) return false;
     const cleanEmail = email.trim().toLowerCase();
-    const taggedEmail = `${cleanEmail}::${state.activeGroup}`;
+    const group = (state.activeGroup || "infection").toLowerCase().trim();
+    const taggedEmail = `${cleanEmail}::${group}`;
     
     try {
-        const payload = {
-            email: taggedEmail,
-            status: "active",
-            granted_at: new Date().toISOString()
-        };
-        const dbRes = await supabaseRequest("hawari_book_access", {
-            method: "POST",
-            headers: { "Prefer": "resolution=merge-duplicates" },
-            body: JSON.stringify(payload)
-        });
-
-        if (dbRes && dbRes.error) {
-            console.error("[FullGrant] Grant failed:", dbRes.error);
-            showToast("Grant Error", `Could not grant access: ${dbRes.error.message || JSON.stringify(dbRes.error)}`, "danger");
-            return false;
+        let grantedOk = false;
+        if (state.currentUser && state.currentUser.email) {
+            const rpcRes = await supabaseRequest("rpc/admin_book_access_rpc", {
+                method: "POST",
+                body: JSON.stringify({
+                    p_admin_email: state.currentUser.email.trim().toLowerCase(),
+                    p_admin_hash: state.currentUser.password || "",
+                    p_action: "grant",
+                    p_target_email: cleanEmail,
+                    p_group: group
+                })
+            });
+            if (rpcRes && rpcRes.success === true) {
+                grantedOk = true;
+            }
         }
 
-        showToast("Full Grant Applied", `Full grant access granted to ${cleanEmail} for ${state.activeGroup.toUpperCase()}`, "success");
+        if (!grantedOk) {
+            const payload = {
+                email: taggedEmail,
+                status: "active",
+                granted_at: new Date().toISOString()
+            };
+            const dbRes = await supabaseRequest("hawari_book_access", {
+                method: "POST",
+                headers: { "Prefer": "resolution=merge-duplicates" },
+                body: JSON.stringify(payload)
+            });
+
+            if (dbRes && dbRes.error) {
+                console.error("[FullGrant] Grant failed:", dbRes.error);
+                showToast("Grant Error", `Could not grant access: ${dbRes.error.message || JSON.stringify(dbRes.error)}`, "danger");
+                return false;
+            }
+        }
+
+        showToast("Full Grant Applied", `Full grant access granted to ${cleanEmail} for ${group.toUpperCase()}`, "success");
         if (!state.grantedBookUsers.includes(cleanEmail)) {
             state.grantedBookUsers.push(cleanEmail);
         }
@@ -15017,12 +15366,32 @@ async function grantBookAccess(email) {
 window.revokeStudentBookAccess = async function(email) {
     if (!email) return;
     const cleanEmail = email.trim().toLowerCase();
-    const taggedEmail = `${cleanEmail}::${state.activeGroup}`;
+    const group = (state.activeGroup || "infection").toLowerCase().trim();
+    const taggedEmail = `${cleanEmail}::${group}`;
     
     try {
-        await supabaseRequest(`hawari_book_access?email=in.("${encodeURIComponent(taggedEmail)}","${encodeURIComponent(cleanEmail)}")`, {
-            method: "DELETE"
-        });
+        let revokedOk = false;
+        if (state.currentUser && state.currentUser.email) {
+            const rpcRes = await supabaseRequest("rpc/admin_book_access_rpc", {
+                method: "POST",
+                body: JSON.stringify({
+                    p_admin_email: state.currentUser.email.trim().toLowerCase(),
+                    p_admin_hash: state.currentUser.password || "",
+                    p_action: "revoke",
+                    p_target_email: cleanEmail,
+                    p_group: group
+                })
+            });
+            if (rpcRes && rpcRes.success === true) {
+                revokedOk = true;
+            }
+        }
+
+        if (!revokedOk) {
+            await supabaseRequest(`hawari_book_access?email=in.("${encodeURIComponent(taggedEmail)}","${encodeURIComponent(cleanEmail)}")`, {
+                method: "DELETE"
+            });
+        }
 
         state.grantedBookUsers = state.grantedBookUsers.filter(e => e.toLowerCase() !== cleanEmail);
         localStorage.setItem(getGroupKey("hawari_granted_book_users"), JSON.stringify(state.grantedBookUsers));
@@ -15625,9 +15994,9 @@ window.openBook = async function(bookId) {
     const book = (state.books || []).find(b => b.id === bookId);
     if (!book) return;
 
-    // Refresh granted subscription status so full access unlocks immediately
+    // Refresh granted subscription status immediately on opening the book
     try {
-        await fetchGrantedUsersList();
+        await fetchGrantedUsersList(true);
     } catch (e) {
         console.warn("[BookReader] fetchGrantedUsersList fallback:", e.message);
     }
@@ -16045,7 +16414,7 @@ function renderHawariBookView() {
     };
 
     updateAccessBadge();
-    fetchGrantedUsersList().then(() => {
+    fetchGrantedUsersList(true).then(() => {
         updateAccessBadge();
         if (bookState.activeBookFile) {
             redrawBookCanvas();

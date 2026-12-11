@@ -412,6 +412,42 @@ function getFilteredBattleQuestions() {
     return filtered.length > 0 ? filtered : pool;
 }
 
+async function hydrateBattleQuestionsAnswers(targetQuestions = null) {
+    const list = Array.isArray(targetQuestions) ? targetQuestions : battleState.questions;
+    if (!Array.isArray(list) || list.length === 0) return list;
+    if (list.every(q => q && q.correctOption)) return list;
+    const req = typeof window !== "undefined" ? window.supabaseRequest : null;
+    if (!req) return list;
+    try {
+        const group = (typeof getActiveGroupName === "function" ? getActiveGroupName() : (window.state?.activeGroup || "infection")) || "infection";
+        const ids = list.map(q => q.id).filter(Boolean);
+        if (ids.length === 0) return list;
+        const res = await req("rpc/submit_and_grade_exam", {
+            method: "POST",
+            body: JSON.stringify({
+                p_group: group,
+                p_exam_id: "battle_hydrate",
+                p_answers: {},
+                p_email: getActiveUser()?.email || "",
+                p_question_ids: ids
+            })
+        });
+        if (res && res.success && Array.isArray(res.results)) {
+            const ansMap = new Map(res.results.map(r => [r.questionId || r.id, r]));
+            list.forEach(q => {
+                const m = ansMap.get(q.id);
+                if (m) {
+                    if (m.correctOption) q.correctOption = m.correctOption;
+                    if (m.explanation && !q.explanation) q.explanation = m.explanation;
+                }
+            });
+        }
+    } catch (e) {
+        console.warn("[BattleRoom] Question answer hydration notice:", e);
+    }
+    return list;
+}
+
 /**
  * Switch between the 4 Battle Sub-screens (Lobby, Waiting, Arena, Results)
  */
@@ -477,6 +513,7 @@ export async function createBattleRoom() {
     };
 
     battleState.questions = selectedQuestions;
+    hydrateBattleQuestionsAnswers(battleState.questions).catch(() => {});
 
     // 1. INSTANT UI UPDATE (0ms latency: room code and waiting screen immediately visible)
     const codeEl = document.getElementById("battle-waiting-room-code");
@@ -941,6 +978,7 @@ function handleStartCountdown(payload = {}) {
             battleState.activeRoom.questionIds = payload.fullQuestions.map(q => q.id);
         }
     }
+    hydrateBattleQuestionsAnswers(battleState.questions).catch(() => {});
 
     const box = document.getElementById("battle-countdown-box");
     const secondsEl = document.getElementById("battle-countdown-seconds");
@@ -1710,7 +1748,7 @@ function handleRematchOfferReceived(payload) {
 /**
  * Accept Rematch: Notify requester and start countdown with synchronized questions
  */
-export function acceptBattleRematch() {
+export async function acceptBattleRematch() {
     const modal = document.getElementById("modal-battle-rematch-request");
     if (modal) modal.classList.add("hidden");
 
@@ -1720,6 +1758,7 @@ export function acceptBattleRematch() {
     const selectedQuestions = shuffled.slice(0, Math.min(count, pool.length));
     const questionIds = selectedQuestions.map(q => q.id);
 
+    await hydrateBattleQuestionsAnswers(selectedQuestions);
     battleState.questions = selectedQuestions;
 
     if (battleState.roomChannel) {
@@ -1883,6 +1922,7 @@ export async function startQuickMatchmaking() {
         opponent: null
     };
     battleState.questions = selectedQuestions;
+    hydrateBattleQuestionsAnswers(battleState.questions).catch(() => {});
 
     if (battleState.lobbyChannel) {
         try {
@@ -2076,6 +2116,7 @@ export function launchChampionshipArena(match) {
     }
     battleState.activeRoom.questionIds = matchQuestions.map(q => q.id);
     battleState.questions = matchQuestions;
+    hydrateBattleQuestionsAnswers(battleState.questions).catch(() => {});
     battleState.gameStatus = "waiting";
 
     // Mark current player entered in match metadata

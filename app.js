@@ -1535,6 +1535,13 @@ async function selectCourseTrack(groupName) {
     state.courseQuizzes = [];
     state.quizResults = [];
     state.books = [];
+    try {
+        if (bookState) {
+            bookState.activeBookFile = null;
+            bookState.pdfDoc = null;
+            bookState.annotations = {};
+        }
+    } catch (e) {}
     state.isUserProgressLoaded = false;
     state.isQuestionBankLoaded = false;
     state.isInitialSyncComplete = false;
@@ -1746,6 +1753,13 @@ function switchCourseTrack() {
     state.courseQuizzes = [];
     state.quizResults = [];
     state.books = [];
+    try {
+        if (bookState) {
+            bookState.activeBookFile = null;
+            bookState.pdfDoc = null;
+            bookState.annotations = {};
+        }
+    } catch (e) {}
 
     // Clean instant boot flag from root
     document.documentElement.classList.remove("instant-boot-active");
@@ -2119,17 +2133,31 @@ function switchView(viewName) {
         renderReportTaskStudentView();
     } else if (viewName === "battle-room") {
         const brContainer = document.getElementById("battle-room-view");
-        if (brContainer && !window.__battleRoomLoaded) {
-            brContainer.innerHTML = `<div style="padding: 60px 20px; text-align: center; color: var(--text-secondary);"><i class="fa-solid fa-spinner fa-spin" style="font-size: 2rem; color: var(--primary-color); margin-bottom: 12px; display: block;"></i>جاري تحميل ساحة التحدي 1v1...</div>`;
+        let tempLoader = document.getElementById("battle-lazy-loader");
+        if (brContainer && !window.__battleRoomLoaded && !tempLoader) {
+            tempLoader = document.createElement("div");
+            tempLoader.id = "battle-lazy-loader";
+            tempLoader.style.cssText = "padding: 40px 20px; text-align: center; color: var(--text-secondary);";
+            tempLoader.innerHTML = `<i class="fa-solid fa-spinner fa-spin" style="font-size: 2rem; color: var(--primary-color); margin-bottom: 12px; display: block;"></i>جاري تحميل ساحة التحدي 1v1...`;
+            brContainer.prepend(tempLoader);
         }
         import('./battleRoom.js')
             .then(mod => {
                 window.__battleRoomLoaded = true;
+                document.getElementById("battle-lazy-loader")?.remove();
                 if (mod && typeof mod.renderBattleRoomView === "function") {
                     mod.renderBattleRoomView();
                 }
+                if ((!state.questions || state.questions.length === 0) && state.activeGroup) {
+                    fetchGlobalQuestions(state.activeGroup).then(() => {
+                        if (mod && typeof mod.populateBattleTopicsList === "function") {
+                            mod.populateBattleTopicsList();
+                        }
+                    }).catch(() => {});
+                }
             })
             .catch(err => {
+                document.getElementById("battle-lazy-loader")?.remove();
                 console.error("[BattleRoom] Lazy load error:", err);
                 showToast("خطأ في التحميل", "تعذر تحميل وحدة المعارك، يرجى المحاولة مرة أخرى.", "danger");
             });
@@ -2675,29 +2703,49 @@ async function downloadFullQuestionBankFromCloud(group, targetVersion = null) {
         let version = targetVersion || Date.now();
         const isAdmin = state.currentUser && (state.currentUser.role === "admin" || state.currentUser.role === "instructor" || state.currentUser.is_admin === true);
 
-        // 1. If Admin, fetch master bank with answers/explanations for questions management
+        // 1. If Admin, fetch master bank with answers/explanations via Zero-Trust Admin RPC first, then direct table fallback
         if (isAdmin) {
             try {
-                let bearerToken = await getValidSupabaseAccessToken();
-                if (!bearerToken && state.currentUser.email) {
-                    try {
-                        const sess = await getValidSupabaseSession();
-                        if (sess?.access_token) bearerToken = sess.access_token;
-                    } catch(e) {}
+                const adminRpcRes = await supabaseRequest("rpc/admin_get_master_questions_rpc", {
+                    method: "POST",
+                    body: JSON.stringify({
+                        p_admin_email: (state.currentUser.email || "").trim().toLowerCase(),
+                        p_admin_hash: state.currentUser.password || "",
+                        p_group: group
+                    })
+                });
+                if (adminRpcRes && adminRpcRes.success && Array.isArray(adminRpcRes.questions) && adminRpcRes.questions.length > 0) {
+                    version = adminRpcRes.last_updated || version;
+                    loadedQuestions = adminRpcRes.questions;
+                    console.log(`[QuestionCache] Admin master RPC fetch SUCCESS: ${loadedQuestions.length} questions loaded with full answers.`);
                 }
-                const records = await supabaseRequest(`hawari_global_questions?group_name=eq.${group}`);
-                if (records && Array.isArray(records) && records.length > 0 && Array.isArray(records[0].questions) && records[0].questions.length > 0) {
-                    version = records[0].last_updated || version;
-                    loadedQuestions = records[0].questions;
-                    console.log(`[QuestionCache] Admin master fetch SUCCESS: ${loadedQuestions.length} questions loaded with full answers.`);
+            } catch (adminRpcErr) {
+                console.warn("[QuestionCache] Admin master RPC notice:", adminRpcErr.message);
+            }
+
+            if (loadedQuestions.length === 0) {
+                try {
+                    let bearerToken = await getValidSupabaseAccessToken();
+                    if (!bearerToken && state.currentUser.email) {
+                        try {
+                            const sess = await getValidSupabaseSession();
+                            if (sess?.access_token) bearerToken = sess.access_token;
+                        } catch(e) {}
+                    }
+                    const records = await supabaseRequest(`hawari_global_questions?group_name=eq.${group}`);
+                    if (records && Array.isArray(records) && records.length > 0 && Array.isArray(records[0].questions) && records[0].questions.length > 0) {
+                        version = records[0].last_updated || version;
+                        loadedQuestions = records[0].questions;
+                        console.log(`[QuestionCache] Admin master fetch SUCCESS: ${loadedQuestions.length} questions loaded with full answers.`);
+                    }
+                } catch (adminFetchErr) {
+                    console.warn("[QuestionCache] Admin master fetch fallback:", adminFetchErr.message);
                 }
-            } catch (adminFetchErr) {
-                console.warn("[QuestionCache] Admin master fetch fallback:", adminFetchErr.message);
             }
         }
 
-        // 2. If student (NEVER FOR ADMIN!), fetch sanitized questions
-        if (!isAdmin && loadedQuestions.length === 0) {
+        // 2. Fallback to sanitized questions RPC for students (or if admin master fetch returned nothing)
+        if (loadedQuestions.length === 0) {
             try {
                 const rpcRes = await supabaseRequest(`rpc/get_sanitized_questions`, {
                     method: "POST",
@@ -3181,13 +3229,26 @@ async function saveGlobalQuestionsToCloud() {
     };
 
     try {
-        const saveRes = await supabaseRequest("hawari_global_questions", {
+        let saveRes = await supabaseRequest("rpc/admin_save_master_questions_rpc", {
             method: "POST",
-            headers: {
-                "Prefer": "resolution=merge-duplicates"
-            },
-            body: JSON.stringify(payload)
+            body: JSON.stringify({
+                p_admin_email: (state.currentUser && state.currentUser.email ? state.currentUser.email : "").trim().toLowerCase(),
+                p_admin_hash: (state.currentUser && state.currentUser.password ? state.currentUser.password : ""),
+                p_group: group,
+                p_questions: cleanQuestions,
+                p_last_updated: newVersion
+            })
         });
+
+        if (!saveRes || saveRes.success !== true) {
+            saveRes = await supabaseRequest("hawari_global_questions", {
+                method: "POST",
+                headers: {
+                    "Prefer": "resolution=merge-duplicates"
+                },
+                body: JSON.stringify(payload)
+            });
+        }
 
         if (saveRes && saveRes.success === false) {
             console.error("[Sync] Failed to save questions to Supabase:", saveRes.error || saveRes.status);
@@ -5152,6 +5213,21 @@ function initAuthFlow() {
 
                     showToast("Login Success", `Welcome to Hawari Course study engine!`, "success");
                     enterWorkspace();
+
+                    const loginGroup = (state.activeGroup || "infection").toLowerCase().trim();
+                    Promise.allSettled([
+                        fetchGlobalQuestions(loginGroup),
+                        fetchBookLibraryData(loginGroup, true),
+                        fetchAnnouncement(loginGroup),
+                        fetchCourseQuizzes(loginGroup),
+                        fetchReportTasksFromCloud(loginGroup)
+                    ]).then(() => {
+                        if (state.currentUser) {
+                            loadUserSpecificProgress(state.currentUser.email);
+                            updateAdminActiveBookUI();
+                            triggerViewRefresh();
+                        }
+                    }).catch(() => {});
                 } catch (loginErr) {
                     console.error("[Auth] Login processing error:", loginErr);
                     showToast("Login Error", "حدث خطأ أثناء إتمام تسجيل الدخول، يرجى المحاولة مرة أخرى.", "danger");
@@ -7781,6 +7857,17 @@ function renderAdminPanel() {
     renderAdminApprovalsTab();
     renderAdminQuizzesTab();
     renderAdminBookAccessManager();
+    updateAdminActiveBookUI();
+
+    if (state.activeGroup) {
+        const activeG = state.activeGroup.toLowerCase().trim();
+        if (!Array.isArray(state.books) || !state.books.some(b => (b.group_name || "infection").toLowerCase().trim() === activeG)) {
+            fetchBookLibraryData(activeG, true).catch(() => {});
+        }
+        if (!Array.isArray(state.questions) || state.questions.length === 0) {
+            fetchGlobalQuestions(activeG, true).then(() => renderAdminQuestionsTab()).catch(() => {});
+        }
+    }
 
     // Users list is already updated when clicking Approvals tab or on boot.
     // Do NOT trigger syncUsersWithCloud here to prevent infinite re-render loops!

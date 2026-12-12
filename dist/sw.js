@@ -1,4 +1,4 @@
-const CACHE_NAME = 'hawari-cache-v3.9';
+const CACHE_NAME = 'hawari-cache-v4.0';
 const ASSETS = [
   '/',
   '/index.html',

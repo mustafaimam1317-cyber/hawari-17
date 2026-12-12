@@ -185,17 +185,22 @@ async function processBookPdfUpload({ title, file, progressContainer, progressBa
             "Prefer": "return=representation"
         });
 
-        // 1. Insert to hawari_book_files table
+        // 1. Insert to hawari_book_files table via Zero-Trust Admin RPC (fallback to REST)
         try {
-            const insertRes = await fetchSupabaseWithFallback("rest/v1/hawari_book_files", {
-                method: "POST",
-                headers: uploadAuthHeaders,
-                body: JSON.stringify(dbPayload)
-            });
-            if (insertRes.ok) {
-                console.log("[BookUpload] hawari_book_files insert succeeded!");
+            const rpcBook = await callAdminContentRpc("book_file_insert", dbPayload);
+            if (rpcBook && rpcBook.success) {
+                console.log("[BookUpload] hawari_book_files RPC insert succeeded!");
             } else {
-                console.warn("[BookUpload] hawari_book_files insert status:", insertRes.status);
+                const insertRes = await fetchSupabaseWithFallback("rest/v1/hawari_book_files", {
+                    method: "POST",
+                    headers: uploadAuthHeaders,
+                    body: JSON.stringify(dbPayload)
+                });
+                if (insertRes.ok) {
+                    console.log("[BookUpload] hawari_book_files insert succeeded!");
+                } else {
+                    console.warn("[BookUpload] hawari_book_files insert status:", insertRes.status);
+                }
             }
         } catch (dbErr) {
             console.warn("[BookUpload] Table insert warning:", dbErr.message);
@@ -3371,7 +3376,8 @@ async function downloadFullReportTasks(group, targetFingerprint = null) {
     if (!group) return;
     const cleanGroup = group.toLowerCase().trim();
     try {
-        const records = await supabaseRequest(`hawari_report_tasks?group_name=eq.${encodeURIComponent(cleanGroup)}`, { headers: { 'x-hawari-purge': '1' } });
+        const opts = SUPABASE_CONFIG.proxyUrl ? { headers: { 'x-hawari-purge': '1' } } : undefined;
+        const records = await supabaseRequest(`hawari_report_tasks?group_name=eq.${encodeURIComponent(cleanGroup)}`, opts);
         if (records && Array.isArray(records)) {
             const isAdmin = isUserAdmin(state.currentUser);
             const mapped = records.map(row => {
@@ -3416,7 +3422,22 @@ async function downloadFullReportTasks(group, targetFingerprint = null) {
     }
 }
 
+async function callAdminContentRpc(action, payload = {}) {
+    const adminEmail = (state.currentUser && state.currentUser.email ? state.currentUser.email : "").trim().toLowerCase();
+    const adminHash = (state.currentUser && state.currentUser.password ? state.currentUser.password : "");
+    return await supabaseRequest("rpc/admin_manage_content_rpc", {
+        method: "POST",
+        body: JSON.stringify({
+            p_admin_email: adminEmail,
+            p_admin_hash: adminHash,
+            p_action: action,
+            p_payload: payload
+        })
+    });
+}
+
 async function saveReportTaskToCloud(rt) {
+    if (!rt) return;
     const group = (state.activeGroup || "infection").toLowerCase();
     const payload = {
         id: rt.id,
@@ -3428,13 +3449,24 @@ async function saveReportTaskToCloud(rt) {
         updated_at: new Date().toISOString()
     };
     try {
-        await supabaseRequest("hawari_report_tasks", {
-            method: "POST",
-            headers: {
-                "Prefer": "resolution=merge-duplicates"
-            },
-            body: JSON.stringify(payload)
-        });
+        let ok = false;
+        const rpcRes = await callAdminContentRpc("report_upsert", payload);
+        if (rpcRes && rpcRes.success) {
+            ok = true;
+        } else {
+            const restRes = await supabaseRequest("hawari_report_tasks", {
+                method: "POST",
+                headers: {
+                    "Prefer": "resolution=merge-duplicates"
+                },
+                body: JSON.stringify(payload)
+            });
+            ok = !(restRes && restRes.success === false);
+        }
+        if (!ok) {
+            showToast("Sync Warning", "تعذر حفظ الريبورت على السيرفر. تحقق من صلاحيات المشرف.", "danger");
+            return;
+        }
         
         // Invalidate and bust cache immediately
         if (window.HawariExamCacheMemory[group]) {
@@ -3445,9 +3477,6 @@ async function saveReportTaskToCloud(rt) {
             localStorage.removeItem(`hawari_cached_reports_meta_${group}`);
             localStorage.removeItem(`hawari_cached_reports_checked_${group}`);
         } catch (e) {}
-
-        // Edge purge
-        supabaseRequest(`hawari_report_tasks?group_name=eq.${group}&purge=1`, { headers: { 'x-hawari-purge': '1' } }).catch(() => {});
 
         if (questionBankSyncChannel) {
             questionBankSyncChannel.postMessage({
@@ -3464,9 +3493,12 @@ async function saveReportTaskToCloud(rt) {
 async function deleteReportTaskFromCloud(id) {
     const group = (state.activeGroup || "infection").toLowerCase();
     try {
-        await supabaseRequest(`hawari_report_tasks?id=eq.${id}`, {
-            method: "DELETE"
-        });
+        const rpcRes = await callAdminContentRpc("report_delete", { id });
+        if (!rpcRes || !rpcRes.success) {
+            await supabaseRequest(`hawari_report_tasks?id=eq.${id}`, {
+                method: "DELETE"
+            });
+        }
         if (window.HawariExamCacheMemory[group]) {
             delete window.HawariExamCacheMemory[group];
         }
@@ -3475,8 +3507,6 @@ async function deleteReportTaskFromCloud(id) {
             localStorage.removeItem(`hawari_cached_reports_meta_${group}`);
             localStorage.removeItem(`hawari_cached_reports_checked_${group}`);
         } catch (e) {}
-
-        supabaseRequest(`hawari_report_tasks?group_name=eq.${group}&purge=1`, { headers: { 'x-hawari-purge': '1' } }).catch(() => {});
 
         if (questionBankSyncChannel) {
             questionBankSyncChannel.postMessage({
@@ -3500,14 +3530,17 @@ async function updateReportTaskInCloud(rt) {
         updated_at: new Date().toISOString()
     };
     try {
-        await supabaseRequest(`hawari_report_tasks?id=eq.${encodeURIComponent(rt.id)}`, {
-            method: "PATCH",
-            headers: {
-                "Content-Type": "application/json",
-                "Prefer": "return=representation"
-            },
-            body: JSON.stringify(payload)
-        });
+        const rpcRes = await callAdminContentRpc("report_update", { id: rt.id, ...payload });
+        if (!rpcRes || !rpcRes.success) {
+            await supabaseRequest(`hawari_report_tasks?id=eq.${encodeURIComponent(rt.id)}`, {
+                method: "PATCH",
+                headers: {
+                    "Content-Type": "application/json",
+                    "Prefer": "return=representation"
+                },
+                body: JSON.stringify(payload)
+            });
+        }
         if (window.HawariExamCacheMemory && window.HawariExamCacheMemory[group]) {
             delete window.HawariExamCacheMemory[group];
         }
@@ -3516,8 +3549,6 @@ async function updateReportTaskInCloud(rt) {
             localStorage.removeItem(`hawari_cached_reports_meta_${group}`);
             localStorage.removeItem(`hawari_cached_reports_checked_${group}`);
         } catch (e) {}
-
-        supabaseRequest(`hawari_report_tasks?group_name=eq.${group}&purge=1`, { headers: { 'x-hawari-purge': '1' } }).catch(() => {});
 
         if (questionBankSyncChannel) {
             questionBankSyncChannel.postMessage({
@@ -3537,6 +3568,23 @@ const _quizGradingTemplates = {};
 async function fetchCourseQuizzes(group, forceRefresh = false) {
     if (!group) return;
     const cleanGroup = group.toLowerCase().trim();
+
+    // One-time cache invalidation so moved_to_reports quizzes appear immediately on existing clients
+    try {
+        if (localStorage.getItem("hawari_quizzes_cache_v2") !== "1") {
+            ["infection", "dermatology"].forEach(g => {
+                if (window.HawariExamCacheMemory && window.HawariExamCacheMemory[g]) {
+                    delete window.HawariExamCacheMemory[g].quizzes;
+                    delete window.HawariExamCacheMemory[g].lastCheckedQuizzesAt;
+                }
+                localStorage.removeItem(`hawari_cached_quizzes_${g}`);
+                localStorage.removeItem(`hawari_cached_quizzes_meta_${g}`);
+                localStorage.removeItem(`hawari_cached_quizzes_checked_${g}`);
+                localStorage.removeItem(`hawari_quiz_grading_templates_${g}`);
+            });
+            localStorage.setItem("hawari_quizzes_cache_v2", "1");
+        }
+    } catch (e) {}
 
     // 1. In-memory check (30 minutes TTL)
     const memExam = window.HawariExamCacheMemory[cleanGroup];
@@ -3622,7 +3670,8 @@ async function downloadFullCourseQuizzes(group, targetFingerprint = null) {
     if (!group) return;
     const cleanGroup = group.toLowerCase().trim();
     try {
-        const records = await supabaseRequest(`hawari_course_quizzes?group_name=eq.${encodeURIComponent(cleanGroup)}`, { headers: { 'x-hawari-purge': '1' } });
+        const opts = SUPABASE_CONFIG.proxyUrl ? { headers: { 'x-hawari-purge': '1' } } : undefined;
+        const records = await supabaseRequest(`hawari_course_quizzes?group_name=eq.${encodeURIComponent(cleanGroup)}`, opts);
         if (records && Array.isArray(records)) {
             const gradingToPersist = {};
             records.forEach(row => {
@@ -3699,13 +3748,16 @@ async function saveCourseQuizToCloud(quiz) {
         updated_at: new Date().toISOString()
     };
     try {
-        await supabaseRequest("hawari_course_quizzes", {
-            method: "POST",
-            headers: {
-                "Prefer": "resolution=merge-duplicates"
-            },
-            body: JSON.stringify(payload)
-        });
+        const rpcRes = await callAdminContentRpc("quiz_upsert", payload);
+        if (!rpcRes || !rpcRes.success) {
+            await supabaseRequest("hawari_course_quizzes", {
+                method: "POST",
+                headers: {
+                    "Prefer": "resolution=merge-duplicates"
+                },
+                body: JSON.stringify(payload)
+            });
+        }
 
         // Invalidate and bust cache immediately
         if (window.HawariExamCacheMemory[group]) {
@@ -3717,9 +3769,6 @@ async function saveCourseQuizToCloud(quiz) {
             localStorage.removeItem(`hawari_cached_quizzes_checked_${group}`);
             localStorage.removeItem(`hawari_quiz_grading_templates_${group}`);
         } catch (e) {}
-
-        // Edge purge
-        supabaseRequest(`hawari_course_quizzes?group_name=eq.${group}&purge=1`, { headers: { 'x-hawari-purge': '1' } }).catch(() => {});
 
         if (questionBankSyncChannel) {
             questionBankSyncChannel.postMessage({
@@ -3736,9 +3785,12 @@ async function saveCourseQuizToCloud(quiz) {
 async function deleteCourseQuizFromCloud(id) {
     const group = (state.activeGroup || "infection").toLowerCase();
     try {
-        await supabaseRequest(`hawari_course_quizzes?id=eq.${id}`, {
-            method: "DELETE"
-        });
+        const rpcRes = await callAdminContentRpc("quiz_delete", { id });
+        if (!rpcRes || !rpcRes.success) {
+            await supabaseRequest(`hawari_course_quizzes?id=eq.${id}`, {
+                method: "DELETE"
+            });
+        }
         if (window.HawariExamCacheMemory[group]) {
             delete window.HawariExamCacheMemory[group];
         }
@@ -3749,8 +3801,6 @@ async function deleteCourseQuizFromCloud(id) {
             localStorage.removeItem(`hawari_quiz_grading_templates_${group}`);
         } catch (e) {}
 
-        supabaseRequest(`hawari_course_quizzes?group_name=eq.${group}&purge=1`, { headers: { 'x-hawari-purge': '1' } }).catch(() => {});
-
         if (questionBankSyncChannel) {
             questionBankSyncChannel.postMessage({
                 type: "EXAM_LIST_UPDATED",
@@ -3758,8 +3808,10 @@ async function deleteCourseQuizFromCloud(id) {
             });
         }
         console.log(`[Sync] Deleted quiz ${id} from cloud`);
+        return Boolean(rpcRes && rpcRes.success);
     } catch (e) {
         console.error("[Sync] Failed to delete course quiz:", e);
+        return false;
     }
 }
 
@@ -3787,7 +3839,7 @@ async function fetchAnnouncement(groupName, forceBypassCache = false) {
     }
 
     try {
-        const fetchOptions = forceBypassCache ? { headers: { "x-hawari-purge": "1", "Cache-Control": "no-cache", "Pragma": "no-cache" } } : undefined;
+        const fetchOptions = (forceBypassCache && SUPABASE_CONFIG.proxyUrl) ? { headers: { "x-hawari-purge": "1", "Cache-Control": "no-cache", "Pragma": "no-cache" } } : undefined;
         const records = await supabaseRequest(`hawari_announcements?group_name=eq.${encodeURIComponent(cleanGroup)}&select=content,updated_at`, fetchOptions);
         
         let serverContent = null;
@@ -3845,14 +3897,17 @@ async function saveAnnouncementToCloud(content) {
     renderAnnouncementWidget();
 
     try {
-        const res = await supabaseRequest("hawari_announcements?on_conflict=group_name", {
-            method: "POST",
-            headers: {
-                "Prefer": "resolution=merge-duplicates,return=representation"
-            },
-            body: JSON.stringify(payload)
-        });
-        if (res && res.error) {
+        let res = await callAdminContentRpc("announcement_upsert", payload);
+        if (!res || !res.success) {
+            res = await supabaseRequest("hawari_announcements?on_conflict=group_name", {
+                method: "POST",
+                headers: {
+                    "Prefer": "resolution=merge-duplicates,return=representation"
+                },
+                body: JSON.stringify(payload)
+            });
+        }
+        if (res && (res.error || res.success === false)) {
             console.error("[Sync] Failed to save announcement:", res.error);
             showToast("خطأ", "فشل نشر الإعلان على السيرفر.", "danger");
             return false;
@@ -3884,10 +3939,13 @@ async function deleteAnnouncementFromCloud() {
     renderAnnouncementWidget();
 
     try {
-        const res = await supabaseRequest(`hawari_announcements?group_name=eq.${encodeURIComponent(group)}`, {
-            method: "DELETE"
-        });
-        if (res && res.error) {
+        let res = await callAdminContentRpc("announcement_delete", { group_name: group });
+        if (!res || !res.success) {
+            res = await supabaseRequest(`hawari_announcements?group_name=eq.${encodeURIComponent(group)}`, {
+                method: "DELETE"
+            });
+        }
+        if (res && (res.error || res.success === false)) {
             console.error("[Sync] Failed to delete announcement:", res.error);
             showToast("خطأ", "فشل حذف الإعلان من السيرفر.", "danger");
             return false;
@@ -4099,15 +4157,18 @@ async function saveBattleRoomPublicStatus(isOpen) {
     };
 
     try {
-        const res = await supabaseRequest("hawari_announcements?on_conflict=group_name", {
-            method: "POST",
-            headers: {
-                "Prefer": "resolution=merge-duplicates,return=representation"
-            },
-            body: JSON.stringify(payload)
-        });
+        let res = await callAdminContentRpc("announcement_upsert", payload);
+        if (!res || !res.success) {
+            res = await supabaseRequest("hawari_announcements?on_conflict=group_name", {
+                method: "POST",
+                headers: {
+                    "Prefer": "resolution=merge-duplicates,return=representation"
+                },
+                body: JSON.stringify(payload)
+            });
+        }
 
-        if (res && res.error) {
+        if (res && (res.error || res.success === false)) {
             console.error("[BattleRoom] Error saving public status:", res.error);
             showToast("خطأ", "فشل حفظ حالة غرف التحدي سحابياً.", "danger");
             return false;
@@ -4174,7 +4235,21 @@ async function fetchQuizResults(group, forceRefresh = false) {
     }
 
     try {
-        const records = await supabaseRequest(`hawari_quiz_results?group_name=eq.${encodeURIComponent(normalizedGroup)}&select=id,quiz_id,email,group_name,score,total_questions,status,submitted_at&order=submitted_at.desc`);
+        const isAdm = isUserAdmin(state.currentUser);
+        const curEmail = (state.currentUser && state.currentUser.email ? state.currentUser.email : "").trim().toLowerCase();
+        let records = await supabaseRequest("rpc/quiz_results_rpc", {
+            method: "POST",
+            body: JSON.stringify({
+                p_action: "list",
+                p_group: normalizedGroup,
+                p_email: curEmail,
+                p_admin_email: isAdm ? curEmail : "",
+                p_admin_hash: (isAdm && state.currentUser.password) ? state.currentUser.password : ""
+            })
+        });
+        if (!Array.isArray(records)) {
+            records = await supabaseRequest(`hawari_quiz_results?group_name=eq.${encodeURIComponent(normalizedGroup)}&select=id,quiz_id,email,group_name,score,total_questions,status,submitted_at&order=submitted_at.desc`);
+        }
         if (records && Array.isArray(records)) {
             state.quizResults = records;
             _lastQuizResultsFetch[normalizedGroup] = now;
@@ -4209,15 +4284,27 @@ async function saveQuizResultToCloud(result, isQueueFlush = false) {
         status: result.status
     };
     try {
-        const res = await supabaseRequest("hawari_quiz_results", {
+        let res = await supabaseRequest("rpc/quiz_results_rpc", {
             method: "POST",
-            headers: {
-                "Prefer": "resolution=merge-duplicates"
-            },
-            body: JSON.stringify(payload)
+            body: JSON.stringify({
+                p_action: "submit",
+                p_group: activeCourse,
+                p_email: (payload.email || "").trim().toLowerCase(),
+                p_quiz_id: payload.quiz_id,
+                p_payload: payload
+            })
         });
+        if (!res || res.success !== true) {
+            res = await supabaseRequest("hawari_quiz_results", {
+                method: "POST",
+                headers: {
+                    "Prefer": "resolution=merge-duplicates"
+                },
+                body: JSON.stringify(payload)
+            });
+        }
 
-        if (res && res.error && !isQueueFlush) {
+        if (res && (res.error || res.success === false) && !isQueueFlush) {
             enqueueSyncItem({
                 id: payload.id,
                 entityType: "quiz_result",
@@ -7628,7 +7715,7 @@ function renderAdminPanel() {
                 });
             } else if (target === "admin-quizzes-tab") {
                 Promise.all([
-                    fetchCourseQuizzes(state.activeGroup),
+                    fetchCourseQuizzes(state.activeGroup, true),
                     fetchQuizResults(state.activeGroup, true)
                 ]).then(() => {
                     renderAdminQuizzesTab();
@@ -7637,7 +7724,7 @@ function renderAdminPanel() {
                 bindAdminAnnouncementControls();
                 bindBattleRoomAdminControls();
                 fetchBattleRoomPublicStatus(true);
-                fetchAnnouncement(state.activeGroup).then(() => {
+                fetchAnnouncement(state.activeGroup, true).then(() => {
                     const txt = document.getElementById("admin-announcement-text");
                     if (txt) txt.value = state.announcement || "";
                     renderAnnouncementWidget();
@@ -7867,6 +7954,9 @@ function renderAdminPanel() {
         if (!Array.isArray(state.questions) || state.questions.length === 0) {
             fetchGlobalQuestions(activeG, true).then(() => renderAdminQuestionsTab()).catch(() => {});
         }
+        fetchCourseQuizzes(activeG, true).then(() => {
+            if (state.adminActiveTab === "admin-quizzes-tab") renderAdminQuizzesTab();
+        }).catch(() => {});
     }
 
     // Users list is already updated when clicking Approvals tab or on boot.
@@ -11325,11 +11415,22 @@ window.retakeCourseQuizStudent = async function(quizId) {
     showToast("تم إعادة تهيئة الاختبار", "يمكنك الآن بدء جولة تدريبية جديدة.", "success");
 
     try {
-        const id = `${quizId}_${userEmail}`;
-        await supabaseRequest(`hawari_quiz_results?id=eq.${id}`, {
-            method: "DELETE"
+        const rpcDel = await supabaseRequest("rpc/quiz_results_rpc", {
+            method: "POST",
+            body: JSON.stringify({
+                p_action: "retake_practice",
+                p_group: (state.activeGroup || "infection").toLowerCase(),
+                p_email: (userEmail || "").trim().toLowerCase(),
+                p_quiz_id: quizId
+            })
         });
-        await fetchQuizResults(state.activeGroup);
+        if (!rpcDel || rpcDel.success !== true) {
+            const id = `${quizId}_${userEmail}`;
+            await supabaseRequest(`hawari_quiz_results?id=eq.${id}`, {
+                method: "DELETE"
+            });
+        }
+        await fetchQuizResults(state.activeGroup, true);
     } catch (e) {
         console.error("Failed to retake course quiz:", e);
     }
@@ -12394,9 +12495,25 @@ window.reviewCourseQuizStudent = async function(quizId) {
     // On-demand lazy fetch for answers if omitted in summary results query
     if (result && (!result.answers || Object.keys(result.answers).length === 0) && result.id) {
         try {
-            const single = await supabaseRequest(`hawari_quiz_results?id=eq.${encodeURIComponent(result.id)}&select=answers`);
-            if (single && single[0] && single[0].answers) {
-                result.answers = single[0].answers;
+            const isAdm = isUserAdmin(state.currentUser);
+            const curEmail = (userEmail || "").trim().toLowerCase();
+            const ansRpc = await supabaseRequest("rpc/quiz_results_rpc", {
+                method: "POST",
+                body: JSON.stringify({
+                    p_action: "get_answers",
+                    p_email: curEmail,
+                    p_result_id: result.id,
+                    p_admin_email: isAdm ? curEmail : "",
+                    p_admin_hash: (isAdm && state.currentUser && state.currentUser.password) ? state.currentUser.password : ""
+                })
+            });
+            if (ansRpc && ansRpc.success && ansRpc.answers) {
+                result.answers = ansRpc.answers;
+            } else {
+                const single = await supabaseRequest(`hawari_quiz_results?id=eq.${encodeURIComponent(result.id)}&select=answers`);
+                if (single && single[0] && single[0].answers) {
+                    result.answers = single[0].answers;
+                }
             }
         } catch (e) {}
     }
@@ -12748,10 +12865,21 @@ window.moveQuizToReports = async function(quizId) {
     if (!confirm(`Are you sure you want to move "${qz.title}" to reports immediately? This will end the active strict window.`)) return;
 
     try {
-        await supabaseRequest(`hawari_course_quizzes?id=eq.${encodeURIComponent(quizId)}`, {
-            method: "PATCH",
-            body: JSON.stringify({ status: "moved_to_reports" })
-        });
+        let movedOk = false;
+        const rpcRes = await callAdminContentRpc("quiz_move_to_reports", { id: quizId });
+        if (rpcRes && rpcRes.success === true) {
+            movedOk = true;
+        } else if (!rpcRes || rpcRes.isNetworkError || rpcRes.status === 404) {
+            const patchRes = await supabaseRequest(`hawari_course_quizzes?id=eq.${encodeURIComponent(quizId)}`, {
+                method: "PATCH",
+                headers: { "Prefer": "return=representation" },
+                body: JSON.stringify({ status: "moved_to_reports", updated_at: new Date().toISOString() })
+            });
+            movedOk = Array.isArray(patchRes) && patchRes.length > 0;
+        }
+        if (!movedOk) {
+            throw new Error((rpcRes && rpcRes.error) || "Unauthorized or quiz not updated on server");
+        }
         qz.status = "moved_to_reports";
         const group = (state.activeGroup || "infection").toLowerCase();
         if (window.HawariExamCacheMemory[group]) {
@@ -12764,13 +12892,11 @@ window.moveQuizToReports = async function(quizId) {
             localStorage.removeItem(`hawari_quiz_grading_templates_${group}`);
         } catch (e) {}
 
-        supabaseRequest(`hawari_course_quizzes?group_name=eq.${group}&purge=1`, { headers: { 'x-hawari-purge': '1' } }).catch(() => {});
-
         showToast("Quiz Moved", "Quiz has been successfully transferred to practice report tasks.", "success");
         renderAdminQuizzesTab();
     } catch (e) {
         console.error("Failed to move quiz to reports:", e);
-        showToast("Error", "فشل نقل الاختبار. حاول مرة أخرى.", "danger");
+        showToast("Error", "فشل نقل الاختبار في السيرفر. تأكد من صلاحيات المشرف وحاول مرة أخرى.", "danger");
     }
 };
 
@@ -12781,10 +12907,12 @@ window.deleteCourseQuiz = async function(quizId) {
     state.quizResults = state.quizResults.filter(r => r.quiz_id !== quizId);
 
     try {
-        await deleteCourseQuizFromCloud(quizId);
-        await supabaseRequest(`hawari_quiz_results?quiz_id=eq.${quizId}`, {
-            method: "DELETE"
-        });
+        const deletedViaRpc = await deleteCourseQuizFromCloud(quizId);
+        if (!deletedViaRpc) {
+            await supabaseRequest(`hawari_quiz_results?quiz_id=eq.${quizId}`, {
+                method: "DELETE"
+            });
+        }
         showToast("Deleted", "Course quiz and all associated results deleted.", "success");
         renderAdminQuizzesTab();
     } catch (e) {
@@ -16174,12 +16302,15 @@ window.deleteAdminBook = async function(bookId, bookTitle) {
     try {
         const book = (state.books || []).find(b => b.id === bookId);
         
-        // 1. Delete from hawari_book_files table with authenticated admin headers
+        // 1. Delete from hawari_book_files table via Zero-Trust Admin RPC (fallback to REST)
         try {
-            await fetch(`${cleanUrl}/rest/v1/hawari_book_files?id=eq.${encodeURIComponent(bookId)}`, {
-                method: "DELETE",
-                headers: authHeaders
-            });
+            const rpcDel = await callAdminContentRpc("book_file_delete", { id: bookId });
+            if (!rpcDel || !rpcDel.success) {
+                await fetch(`${cleanUrl}/rest/v1/hawari_book_files?id=eq.${encodeURIComponent(bookId)}`, {
+                    method: "DELETE",
+                    headers: authHeaders
+                });
+            }
         } catch (dbErr) {
             console.warn("[BookDelete] Table delete warning:", dbErr.message);
         }
@@ -16982,9 +17113,12 @@ async function deleteAdminBookPdfFile() {
     if (!confirm("Are you sure you want to delete the active PDF book file?")) return;
     try {
         if (bookState.activeBookFile && bookState.activeBookFile.id) {
-            await supabaseRequest(`hawari_book_files?id=eq.${encodeURIComponent(bookState.activeBookFile.id)}`, {
-                method: "DELETE"
-            });
+            const rpcDel = await callAdminContentRpc("book_file_delete", { id: bookState.activeBookFile.id });
+            if (!rpcDel || !rpcDel.success) {
+                await supabaseRequest(`hawari_book_files?id=eq.${encodeURIComponent(bookState.activeBookFile.id)}`, {
+                    method: "DELETE"
+                });
+            }
         }
         bookState.activeBookFile = null;
         bookState.numPages = 10;

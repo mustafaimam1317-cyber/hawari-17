@@ -299,12 +299,22 @@ window.handleAdminBookUploadForm = async function(event) {
 let isUserBookProgressCloudAvailable = null;
 
 async function saveBookReadingProgress(email, bookId, page, totalPages) {
-    if (!email || !bookId) return;
+    const cleanEmail = typeof normalizeEmail === "function" ? normalizeEmail(email) : String(email || "").trim().toLowerCase();
+    if (!cleanEmail || !bookId) return;
     if (isUserBookProgressCloudAvailable === false) return;
     try {
-        const res = await supabaseRequest("hawari_user_book_progress", {
+        const group = (state.activeGroup || "infection").toLowerCase();
+        const res = await supabaseRequest("hawari_user_book_progress?on_conflict=email,document_id", {
             method: "POST",
-            body: JSON.stringify({ email, book_id: bookId, page, total_pages: totalPages, updated_at: new Date().toISOString() })
+            headers: { "Prefer": "resolution=merge-duplicates" },
+            body: JSON.stringify({
+                email: cleanEmail,
+                document_id: bookId,
+                last_page: page,
+                total_pages: totalPages || 1,
+                group_name: group,
+                updated_at: new Date().toISOString()
+            })
         });
         if (res && res.status === 404) {
             isUserBookProgressCloudAvailable = false;
@@ -1187,6 +1197,73 @@ window.claimActiveDeviceSession = claimActiveDeviceSession;
 window.verifyActiveDeviceSession = verifyActiveDeviceSession;
 
 
+function normalizeEmail(raw) {
+    if (typeof raw !== "string") return "";
+    return raw.replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, "").trim().toLowerCase();
+}
+
+function isSameEmail(a, b) {
+    const na = normalizeEmail(a);
+    const nb = normalizeEmail(b);
+    return na !== "" && na === nb;
+}
+
+function buildCompactedQuestionDelta(questions) {
+    if (!Array.isArray(questions)) return [];
+    return questions.filter(q =>
+        q && (
+            (q.status && q.status !== "unused") ||
+            Boolean(q.marked) ||
+            (q.notes && String(q.notes).trim() !== "") ||
+            (q.highlightedHtml && String(q.highlightedHtml).trim() !== "") ||
+            (q.userAnswer !== null && q.userAnswer !== undefined)
+        )
+    ).map(q => ({
+        id: q.id,
+        status: q.status || "unused",
+        marked: Boolean(q.marked),
+        notes: q.notes || "",
+        highlightedHtml: q.highlightedHtml || "",
+        userAnswer: q.userAnswer !== undefined ? q.userAnswer : null
+    }));
+}
+
+function pushProgressKeepalive(allowEmptyWipe = false) {
+    if (!state.currentUser || !state.activeGroup || !state.isUserProgressLoaded) return false;
+    const cleanEmail = normalizeEmail(state.currentUser.email);
+    const group = String(state.activeGroup || "infection").trim().toLowerCase();
+    if (!cleanEmail || !group) return false;
+
+    const userRecord = (state.users || []).find(u => isSameEmail(u && u.email, cleanEmail));
+    if (!userRecord || !(userRecord.lastUpdated > 0)) return false;
+
+    const bodyObj = {
+        p_user_email: cleanEmail,
+        p_group: group,
+        p_tests: compactUserTests(userRecord.tests || []),
+        p_notebook_notes: userRecord.notebookNotes || [],
+        p_flashcards: compactUserFlashcards(userRecord.flashcards || []),
+        p_questions: buildCompactedQuestionDelta(userRecord.questions || []),
+        p_report_task_progress: compactUserReportTaskProgress(userRecord.reportTaskProgress || {}),
+        p_last_updated: userRecord.lastUpdated || Date.now(),
+        p_allow_empty_wipe: Boolean(allowEmptyWipe || userRecord._allowEmptyWipeOnce)
+    };
+
+    try {
+        const bodyStr = JSON.stringify(bodyObj);
+        const useKeepalive = bodyStr.length < 58000;
+        fetch(`${SUPABASE_CONFIG.url}/rest/v1/rpc/update_user_progress_rpc`, {
+            method: "POST",
+            headers: getSupabaseAuthHeaders(null, { "Content-Type": "application/json" }),
+            body: bodyStr,
+            keepalive: useKeepalive
+        }).catch(() => {});
+        return true;
+    } catch (e) {
+        return false;
+    }
+}
+
 function isUserAdmin(user = state.currentUser) {
     if (!user || typeof user !== "object" || !user.email) return false;
     const role = String(user.role || "").toLowerCase().trim();
@@ -1197,18 +1274,23 @@ let debouncedSyncTimer = null;
 let _hasPendingCloudSync = false;
 let _lastCloudSyncTimestamp = Date.now();
 
-async function flushPendingCloudSync() {
+async function flushPendingCloudSync(force = true) {
     if (debouncedSyncTimer) {
         clearTimeout(debouncedSyncTimer);
         debouncedSyncTimer = null;
     }
-    if (!_hasPendingCloudSync || !state.currentUser || !state.activeGroup) return;
+    if (!_hasPendingCloudSync || !state.currentUser || !state.activeGroup) return false;
     try {
-        await syncUsersWithCloud();
-        _hasPendingCloudSync = false;
-        _lastCloudSyncTimestamp = Date.now();
+        const didSync = await syncUsersWithCloud(force);
+        if (didSync !== false) {
+            _hasPendingCloudSync = false;
+            _lastCloudSyncTimestamp = Date.now();
+            return true;
+        }
+        return false;
     } catch (err) {
         console.warn("[SmartSync] Cloud sync deferred to retry:", err);
+        return false;
     }
 }
 window.flushPendingCloudSync = flushPendingCloudSync;
@@ -1218,7 +1300,7 @@ if (typeof window !== "undefined" && !window._hawariHeartbeatStarted) {
     window._hawariHeartbeatStarted = true;
     setInterval(() => {
         if (_hasPendingCloudSync && state.currentUser && state.activeGroup) {
-            flushPendingCloudSync().catch(() => {});
+            flushPendingCloudSync(true).catch(() => {});
         }
         // Periodic single device check for students
         if (state.currentUser && !isUserAdmin(state.currentUser)) {
@@ -1233,16 +1315,31 @@ if (typeof window !== "undefined" && !window._hawariHeartbeatStarted) {
         }
     }, 300000);
 
-    // Save on tab switch or page close
+    // Save on tab switch or page close using single-hop keepalive + full sync fallback
+    const handleBackgroundFlush = () => {
+        if (_hasPendingCloudSync && state.currentUser && state.activeGroup) {
+            pushProgressKeepalive(false);
+            flushPendingCloudSync(true).catch(() => {});
+        }
+        try {
+            if (typeof pendingPagesToSync !== "undefined" && pendingPagesToSync.size > 0 && typeof flushPendingAnnotationsSync === "function") {
+                flushPendingAnnotationsSync().catch(() => {});
+            }
+            if (typeof saveProgressTimeout !== "undefined" && saveProgressTimeout && typeof flushPendingProgressSync === "function") {
+                clearTimeout(saveProgressTimeout);
+                saveProgressTimeout = null;
+                flushPendingProgressSync().catch(() => {});
+            }
+        } catch (e) {}
+    };
+
     document.addEventListener("visibilitychange", () => {
-        if (document.visibilityState === "hidden" && _hasPendingCloudSync) {
-            flushPendingCloudSync().catch(() => {});
+        if (document.visibilityState === "hidden") {
+            handleBackgroundFlush();
         }
     });
     window.addEventListener("pagehide", () => {
-        if (_hasPendingCloudSync) {
-            flushPendingCloudSync().catch(() => {});
-        }
+        handleBackgroundFlush();
     });
 }
 
@@ -1256,22 +1353,24 @@ function debouncedSync() {
     if (state.activeTest && !state.activeTest.isCompleted) {
         return;
     }
-    // In normal practice / study mode: debounce by 5 seconds (fast, balanced & prevents click-spam)
+    // In normal practice / study mode: debounce by 3.5 seconds (fast & prevents lost progress on tab close)
     debouncedSyncTimer = setTimeout(() => {
-        flushPendingCloudSync().catch(err => {
+        flushPendingCloudSync(true).catch(err => {
             console.warn("[DebouncedSync] Background progress sync deferred:", err);
         });
-    }, 15000);
+    }, 3500);
 }
 
 function saveStateToStorage(skipCloudSync = false) {
     if (!state.activeGroup) return;
 
-    if (state.currentUser) {
-        let userRecord = state.users.find(u => u.email.toLowerCase() === state.currentUser.email.toLowerCase());
+    if (state.currentUser && state.currentUser.email) {
+        const cleanCurrentEmail = normalizeEmail(state.currentUser.email);
+        state.currentUser.email = cleanCurrentEmail;
+        let userRecord = state.users.find(u => isSameEmail(u && u.email, cleanCurrentEmail));
         if (!userRecord) {
             userRecord = {
-                email: state.currentUser.email,
+                email: cleanCurrentEmail,
                 password: state.currentUser.password || "",
                 role: state.currentUser.role || "student",
                 status: state.currentUser.status || "approved",
@@ -1282,9 +1381,11 @@ function saveStateToStorage(skipCloudSync = false) {
                 notebookNotes: [],
                 flashcards: [],
                 reportTaskProgress: {},
-                lastUpdated: Date.now()
+                lastUpdated: 0
             };
             state.users.push(userRecord);
+        } else {
+            userRecord.email = cleanCurrentEmail;
         }
 
         // Only update progress fields if user progress has been initialized/loaded
@@ -1406,10 +1507,61 @@ function loadStateFromStorage() {
     
     if (!state.activeGroup) return;
 
-    // 2. Users Database (strictly scoped to active course)
+    // 2. Users Database (strictly scoped to active course, normalized & deduplicated without losing any progress)
     const storedUsers = decryptLocal(getGroupKey(STORAGE_KEYS.USERS), null);
     if (storedUsers && Array.isArray(storedUsers)) {
-        state.users = storedUsers;
+        const dedupMap = new Map();
+        storedUsers.forEach(u => {
+            if (!u || !u.email) return;
+            const cleanE = normalizeEmail(u.email);
+            if (!cleanE) return;
+            u.email = cleanE;
+            const existing = dedupMap.get(cleanE);
+            if (!existing) {
+                dedupMap.set(cleanE, u);
+            } else {
+                // Merge any split uppercase/lowercase local records non-destructively
+                const tMap = new Map();
+                (existing.tests || []).forEach(t => { if (t && t.id) tMap.set(t.id, t); });
+                (u.tests || []).forEach(t => {
+                    if (!t || !t.id) return;
+                    const prev = tMap.get(t.id);
+                    if (!prev || (!prev.isCompleted && t.isCompleted)) tMap.set(t.id, t);
+                });
+                existing.tests = Array.from(tMap.values());
+
+                const qMap = new Map();
+                (existing.questions || []).forEach(q => { if (q && q.id) qMap.set(q.id, q); });
+                (u.questions || []).forEach(q => {
+                    if (!q || !q.id) return;
+                    const prev = qMap.get(q.id);
+                    if (!prev || prev.status === "unused" || q.marked || q.notes || q.highlightedHtml) {
+                        qMap.set(q.id, q);
+                    }
+                });
+                existing.questions = Array.from(qMap.values());
+
+                const nMap = new Map();
+                (existing.notebookNotes || []).forEach(n => { if (n && n.id) nMap.set(n.id, n); });
+                (u.notebookNotes || []).forEach(n => { if (n && n.id) nMap.set(n.id, n); });
+                existing.notebookNotes = Array.from(nMap.values());
+
+                const fcMap = new Map();
+                (existing.flashcards || []).forEach(c => { if (c && c.id) fcMap.set(c.id, c); });
+                (u.flashcards || []).forEach(c => {
+                    if (!c || !c.id) return;
+                    const prev = fcMap.get(c.id);
+                    if (!prev || (c.lastReviewDate || 0) > (prev.lastReviewDate || 0)) fcMap.set(c.id, c);
+                });
+                existing.flashcards = Array.from(fcMap.values());
+
+                existing.reportTaskProgress = Object.assign({}, existing.reportTaskProgress || {}, u.reportTaskProgress || {});
+                existing.password = u.password || existing.password || "";
+                existing.displayName = u.displayName || existing.displayName || "";
+                existing.lastUpdated = Math.max(existing.lastUpdated || 0, u.lastUpdated || 0);
+            }
+        });
+        state.users = Array.from(dedupMap.values());
     } else {
         state.users = [];
     }
@@ -1431,11 +1583,12 @@ function loadStateFromStorage() {
 
     // 3. Current User
     const storedCurrentUser = decryptLocal(getGroupKey(STORAGE_KEYS.CURRENT_USER), null);
-    if (storedCurrentUser) {
+    if (storedCurrentUser && storedCurrentUser.email) {
         try {
+            storedCurrentUser.email = normalizeEmail(storedCurrentUser.email);
             state.currentUser = storedCurrentUser;
-            // Verify user exists in the local database or initialize stub
-            let dbUser = state.users.find(u => u.email === state.currentUser.email);
+            // Verify user exists in the local database or initialize stub with lastUpdated: 0
+            let dbUser = state.users.find(u => isSameEmail(u && u.email, state.currentUser.email));
             if (!dbUser) {
                 dbUser = {
                     email: state.currentUser.email,
@@ -1446,6 +1599,9 @@ function loadStateFromStorage() {
                     displayName: state.currentUser.displayName || "",
                     questions: [],
                     tests: [],
+                    notebookNotes: [],
+                    flashcards: [],
+                    reportTaskProgress: {},
                     lastUpdated: 0
                 };
                 state.users.push(dbUser);
@@ -3023,7 +3179,7 @@ async function flushPendingSyncQueue() {
                 await saveQuizResultToCloud(item.payload, true);
             } else if (item.entityType === "user_progress" || item.entityType === "student_progress") {
                 const rec = item.payload || {};
-                const email = (rec.email || item.email || "").trim().toLowerCase();
+                const email = normalizeEmail(rec.email || item.email || "");
                 const group = (rec.group_name || item.group || state.activeGroup || "infection").toLowerCase();
                 if (email) {
                     const rpcRes = await supabaseRequest("rpc/update_user_progress_rpc", {
@@ -3031,9 +3187,11 @@ async function flushPendingSyncQueue() {
                         body: JSON.stringify({
                             p_user_email: email,
                             p_group: group,
-                            p_tests: rec.tests || [],
-                            p_notebook_notes: rec.notebook_notes || [],
-                            p_flashcards: rec.flashcards || [],
+                            p_tests: Array.isArray(rec.tests) ? rec.tests : null,
+                            p_notebook_notes: Array.isArray(rec.notebook_notes) ? rec.notebook_notes : null,
+                            p_flashcards: Array.isArray(rec.flashcards) ? rec.flashcards : null,
+                            p_questions: Array.isArray(rec.questions) ? rec.questions : null,
+                            p_report_task_progress: (rec.report_task_progress && typeof rec.report_task_progress === "object") ? rec.report_task_progress : null,
                             p_last_updated: rec.last_updated || Date.now()
                         })
                     });
@@ -4400,15 +4558,21 @@ function compactUserFlashcards(cards) {
 
 let _isSyncInProgress = false;
 let _lastSyncTimestamp = 0;
+let _syncQueuedAfterCurrent = false;
+let _syncQueuedForce = false;
 
 async function syncUsersWithCloud(force = false) {
     const group = state.activeGroup;
-    if (!group) return;
+    if (!group) return false;
 
-    if (_isSyncInProgress) return;
+    if (_isSyncInProgress) {
+        _syncQueuedAfterCurrent = true;
+        if (force) _syncQueuedForce = true;
+        return false;
+    }
     const now = Date.now();
     // Enforce 10s minimum cooldown between automated sync calls unless forced
-    if (!force && (now - _lastSyncTimestamp < 10000)) return;
+    if (!force && (now - _lastSyncTimestamp < 10000)) return false;
 
     _isSyncInProgress = true;
     _lastSyncTimestamp = now;
@@ -4418,16 +4582,24 @@ async function syncUsersWithCloud(force = false) {
     
     // Determine target email to fetch/sync
     let targetEmail = null;
-    if (state.currentUser) {
-        targetEmail = state.currentUser.email.trim().toLowerCase();
+    if (state.currentUser && state.currentUser.email) {
+        targetEmail = normalizeEmail(state.currentUser.email);
     } else if (typeof currentAuthenticatingEmail !== 'undefined' && currentAuthenticatingEmail) {
-        targetEmail = currentAuthenticatingEmail.trim().toLowerCase();
+        targetEmail = normalizeEmail(currentAuthenticatingEmail);
     }
 
-    // Helper to test if question array contains meaningful student answers/marks
+    // Helper to test if question array contains meaningful student answers/marks/highlights
     function hasAnsweredQuestions(qArr) {
         if (!Array.isArray(qArr) || qArr.length === 0) return false;
-        return qArr.some(q => (q.status && q.status !== "unused") || q.marked || q.notes || q.userAnswer);
+        return qArr.some(q =>
+            q && (
+                (q.status && q.status !== "unused") ||
+                Boolean(q.marked) ||
+                (q.notes && String(q.notes).trim() !== "") ||
+                (q.highlightedHtml && String(q.highlightedHtml).trim() !== "") ||
+                (q.userAnswer !== null && q.userAnswer !== undefined)
+            )
+        );
     }
 
     // 1. Fetch cloud records for the current active course only
@@ -4626,52 +4798,98 @@ async function syncUsersWithCloud(force = false) {
                             state.currentUser.displayName = cu.displayName;
                         }
                     }
-                    // Smart bidirectional merge for tests and notes (AMBOSS-Grade LWW with Initial Sync protection)
+                    // Non-Destructive Bidirectional Merge for tests & notebookNotes (preserves multi-device work & respects explicit deletions!)
                     const localTests = Array.isArray(lu.tests) ? lu.tests : [];
                     const cloudTests = Array.isArray(cu.tests) ? cu.tests : [];
+                    const deletedTestSet = new Set(Array.isArray(lu.deletedTestIds) ? lu.deletedTestIds : []);
+                    const deletedNoteSet = new Set(Array.isArray(lu.deletedNoteIds) ? lu.deletedNoteIds : []);
                     const isLocalSessionAuthoritative = ((lu.lastUpdated || 0) > 0) && ((lu.lastUpdated || 0) >= (cu.lastUpdated || 0));
 
-                    if (isLocalSessionAuthoritative) {
-                        // The user on this active session has the latest state, including explicit test/note deletions!
-                        lu.tests = localTests.map(lt => {
-                            if (!lt.reviewData || Object.keys(lt.reviewData).length === 0) {
-                                const ct = cloudTests.find(c => c.id === lt.id);
-                                if (ct && ct.reviewData) {
-                                    return { ...lt, reviewData: ct.reviewData };
-                                }
-                            }
-                            return lt;
+                    if (localTests.length > 0 || cloudTests.length > 0) {
+                        const testMap = new Map();
+                        // Start with cloud tests (skipping only tests explicitly deleted on this device)
+                        cloudTests.forEach(ct => {
+                            if (!ct || !ct.id) return;
+                            if (deletedTestSet.has(ct.id)) return;
+                            testMap.set(ct.id, ct);
                         });
-                        lu.notebookNotes = Array.isArray(lu.notebookNotes) ? lu.notebookNotes : [];
+                        // Overlay/merge local tests
+                        localTests.forEach(lt => {
+                            if (!lt || !lt.id) return;
+                            if (deletedTestSet.has(lt.id)) return;
+                            const ct = testMap.get(lt.id);
+                            if (!ct) {
+                                testMap.set(lt.id, lt);
+                            } else {
+                                const ltAnsCount = lt.answers ? Object.keys(lt.answers).length : 0;
+                                const ctAnsCount = ct.answers ? Object.keys(ct.answers).length : 0;
+                                const preferLocal = (lt.isCompleted && !ct.isCompleted) ||
+                                    (Boolean(lt.isCompleted) === Boolean(ct.isCompleted) && (isLocalSessionAuthoritative || ltAnsCount >= ctAnsCount));
+                                const chosen = preferLocal ? { ...ct, ...lt } : { ...lt, ...ct };
+                                const bestReview = (lt.reviewData && Object.keys(lt.reviewData).length > 0)
+                                    ? lt.reviewData
+                                    : (ct.reviewData && Object.keys(ct.reviewData).length > 0 ? ct.reviewData : chosen.reviewData);
+                                if (bestReview) chosen.reviewData = bestReview;
+                                testMap.set(lt.id, chosen);
+                            }
+                        });
+                        lu.tests = Array.from(testMap.values());
                     } else {
-                        // Fresh device or cloud has newer updates: pull authoritative data from cloud
-                        if (cloudTests.length > 0) {
-                            lu.tests = cloudTests.map(ct => {
-                                if (!ct.reviewData || Object.keys(ct.reviewData).length === 0) {
-                                    const lt = localTests.find(l => l.id === ct.id);
-                                    if (lt && lt.reviewData) {
-                                        return { ...ct, reviewData: lt.reviewData };
-                                    }
-                                }
-                                return ct;
-                            });
-                        } else if (!state.isUserProgressLoaded) {
-                            lu.tests = [];
-                        }
-                        if (Array.isArray(cu.notebookNotes)) {
-                            lu.notebookNotes = cu.notebookNotes;
-                        }
+                        lu.tests = [];
                     }
 
-                    // Smart merge for report task progress
-                    const mergedRtProgress = Object.assign({}, cu.reportTaskProgress || {}, lu.reportTaskProgress || {});
-                    Object.keys(mergedRtProgress).forEach(id => {
+                    const localNotes = Array.isArray(lu.notebookNotes) ? lu.notebookNotes : [];
+                    const cloudNotes = Array.isArray(cu.notebookNotes) ? cu.notebookNotes : [];
+                    if (localNotes.length > 0 || cloudNotes.length > 0) {
+                        const noteMap = new Map();
+                        cloudNotes.forEach(cn => {
+                            if (!cn || !cn.id) return;
+                            if (deletedNoteSet.has(cn.id)) return;
+                            noteMap.set(cn.id, cn);
+                        });
+                        localNotes.forEach(ln => {
+                            if (!ln || !ln.id) return;
+                            if (deletedNoteSet.has(ln.id)) return;
+                            const cn = noteMap.get(ln.id);
+                            if (!cn || isLocalSessionAuthoritative) {
+                                noteMap.set(ln.id, ln);
+                            }
+                        });
+                        lu.notebookNotes = Array.from(noteMap.values());
+                    } else {
+                        lu.notebookNotes = [];
+                    }
+
+                    // Smart merge for report task progress (respecting explicit Retake Exam tombstones & preferring completed=true)
+                    const deletedRtSet = new Set(Array.isArray(lu.deletedReportTasks) ? lu.deletedReportTasks : []);
+                    const mergedRtProgress = {};
+                    const allRtKeys = new Set([
+                        ...Object.keys(cu.reportTaskProgress || {}),
+                        ...Object.keys(lu.reportTaskProgress || {})
+                    ]);
+                    allRtKeys.forEach(id => {
+                        if (id !== "books" && deletedRtSet.has(id)) return;
                         const localRt = lu.reportTaskProgress && lu.reportTaskProgress[id];
                         const cloudRt = cu.reportTaskProgress && cu.reportTaskProgress[id];
+                        if (id === "books") {
+                            mergedRtProgress[id] = localRt || cloudRt;
+                            return;
+                        }
+                        if (localRt && !cloudRt) {
+                            mergedRtProgress[id] = { ...localRt };
+                        } else if (cloudRt && !localRt) {
+                            mergedRtProgress[id] = { ...cloudRt };
+                        } else if (localRt && cloudRt) {
+                            const localAnsCount = localRt.answers ? Object.keys(localRt.answers).length : 0;
+                            const cloudAnsCount = cloudRt.answers ? Object.keys(cloudRt.answers).length : 0;
+                            const preferLocalRt = (localRt.completed && !cloudRt.completed) ||
+                                (Boolean(localRt.completed) === Boolean(cloudRt.completed) && (isLocalSessionAuthoritative || localAnsCount >= cloudAnsCount));
+                            mergedRtProgress[id] = preferLocalRt ? { ...cloudRt, ...localRt } : { ...localRt, ...cloudRt };
+                        }
                         const rData = (localRt && localRt.reviewData && Object.keys(localRt.reviewData).length > 0)
                             ? localRt.reviewData
                             : (cloudRt && cloudRt.reviewData ? cloudRt.reviewData : null);
-                        if (rData) {
+                        if (rData && mergedRtProgress[id]) {
                             mergedRtProgress[id].reviewData = rData;
                         }
                     });
@@ -4722,25 +4940,47 @@ async function syncUsersWithCloud(force = false) {
                         lu.flashcards = Array.from(cardMap.values());
                     }
 
-                    // Smart Progress Sync: If cloud has answered questions, merge them!
+                    // Smart Progress Sync: Merge question states per ID so neither device ever loses answers, bookmarks, notes, or highlights!
                     const cloudHasAnswers = hasAnsweredQuestions(cu.questions);
                     const localHasAnswers = hasAnsweredQuestions(lu.questions);
+                    const hadLocalTimestamp = (lu.lastUpdated || 0) > 0;
 
                     if (cloudHasAnswers && localHasAnswers) {
-                        // Merge question states per ID so neither device loses answers
                         const qMap = new Map();
-                        lu.questions.forEach(q => qMap.set(q.id, q));
+                        lu.questions.forEach(q => { if (q && q.id) qMap.set(q.id, q); });
                         cu.questions.forEach(cq => {
+                            if (!cq || !cq.id) return;
                             const lq = qMap.get(cq.id);
-                            if (!lq || lq.status === "unused" || (cq.status !== "unused" && (!lq.userAnswer && cq.userAnswer))) {
+                            if (!lq) {
                                 qMap.set(cq.id, cq);
+                            } else {
+                                const mergedQ = {
+                                    ...cq,
+                                    ...lq,
+                                    status: (lq.status && lq.status !== "unused") ? lq.status : (isLocalSessionAuthoritative && lu._allowEmptyWipeOnce ? lq.status : (cq.status || "unused")),
+                                    marked: Boolean(lq.marked || (!isLocalSessionAuthoritative && cq.marked)),
+                                    notes: (lq.notes && String(lq.notes).trim() !== "") ? lq.notes : (cq.notes || ""),
+                                    highlightedHtml: (lq.highlightedHtml && String(lq.highlightedHtml).trim() !== "") ? lq.highlightedHtml : (cq.highlightedHtml || ""),
+                                    userAnswer: (lq.userAnswer !== null && lq.userAnswer !== undefined) ? lq.userAnswer : (isLocalSessionAuthoritative && lu._allowEmptyWipeOnce ? null : (cq.userAnswer !== undefined ? cq.userAnswer : null))
+                                };
+                                qMap.set(cq.id, mergedQ);
                             }
                         });
                         lu.questions = Array.from(qMap.values());
-                        lu.lastUpdated = Math.max(lu.lastUpdated || 0, cu.lastUpdated || 0);
-                    } else if (cloudHasAnswers || (!localHasAnswers && (cu.lastUpdated || 0) >= (lu.lastUpdated || 0))) {
+                    } else if (cloudHasAnswers && !localHasAnswers && !(isLocalSessionAuthoritative && lu._allowEmptyWipeOnce)) {
                         lu.questions = cu.questions;
-                        lu.lastUpdated = Math.max(lu.lastUpdated || 0, cu.lastUpdated || 0);
+                    }
+
+                    const localHasUnsyncedData =
+                        (localHasAnswers && !cloudHasAnswers) ||
+                        (localTests.length > cloudTests.length) ||
+                        (Object.keys(lu.reportTaskProgress || {}).filter(k => k !== "books").length > Object.keys(cu.reportTaskProgress || {}).filter(k => k !== "books").length) ||
+                        ((Array.isArray(lu.flashcards) ? compactUserFlashcards(lu.flashcards).length : 0) > (Array.isArray(cu.flashcards) ? cu.flashcards.length : 0));
+
+                    if (hadLocalTimestamp || localHasUnsyncedData) {
+                        lu.lastUpdated = Math.max(lu.lastUpdated || 0, cu.lastUpdated || 0, localHasUnsyncedData ? Date.now() : 0);
+                    } else {
+                        lu._syncedFromCloudTimestamp = cu.lastUpdated || 0;
                     }
                     
                     // If this is the current logged-in user, also update active state immediately!
@@ -4796,36 +5036,25 @@ async function syncUsersWithCloud(force = false) {
     // syncs their own personal progress/test row. Other students' records are never bulk-written.
     let usersToWrite = [];
     if (targetEmail) {
-        const matchingUser = state.users.find(u => u.email.toLowerCase() === targetEmail.toLowerCase());
+        const matchingUser = state.users.find(u => isSameEmail(u && u.email, targetEmail));
         if (matchingUser && matchingUser.lastUpdated > 0) {
             usersToWrite = [matchingUser];
         }
     }
 
-    // Upsert records to Supabase in parallel
-    const promises = usersToWrite.map(async (user) => {
-        // Delta Payload Optimization: only serialize questions that the student has actually interacted with
-        // Non-interacted questions default to 'unused' on retrieval, saving ~95% bandwidth!
-        const nonDefaultQuestions = (user.questions || []).filter(q => 
-            (q.status && q.status !== "unused") || 
-            Boolean(q.marked) || 
-            (q.notes && String(q.notes).trim() !== "") || 
-            (q.highlightedHtml && String(q.highlightedHtml).trim() !== "") || 
-            (q.userAnswer !== null && q.userAnswer !== undefined)
-        ).map(q => ({
-            id: q.id,
-            status: q.status || "unused",
-            marked: Boolean(q.marked),
-            notes: q.notes || "",
-            highlightedHtml: q.highlightedHtml || "",
-            userAnswer: q.userAnswer !== undefined ? q.userAnswer : null
-        }));
+    let allPushesSucceeded = true;
 
+    // Upsert records to Supabase in parallel via unified Zero-Trust RPC (covers ALL 5 progress pillars in 1 request!)
+    const promises = usersToWrite.map(async (user) => {
+        const nonDefaultQuestions = buildCompactedQuestionDelta(user.questions || []);
         const compactedTests = compactUserTests(user.tests || []);
         const compactedRtProgress = compactUserReportTaskProgress(user.reportTaskProgress || {});
+        const compactedCards = compactUserFlashcards(user.flashcards || []);
+        const allowEmptyWipe = Boolean(user._allowEmptyWipeOnce);
+        const cleanUserEmail = normalizeEmail(user.email);
 
         const payload = {
-            email: user.email.trim().toLowerCase(),
+            email: cleanUserEmail,
             group_name: group,
             password_hash: user.password,
             role: user.role || "student",
@@ -4834,78 +5063,73 @@ async function syncUsersWithCloud(force = false) {
             questions: nonDefaultQuestions,
             tests: compactedTests,
             notebook_notes: user.notebookNotes || [],
-            flashcards: compactUserFlashcards(user.flashcards || []),
+            flashcards: compactedCards,
             report_task_progress: compactedRtProgress,
             display_name: user.displayName || "",
             last_updated: user.lastUpdated || Date.now()
         };
 
-        // Primary: Authoritative Zero-Trust Progress RPC (works reliably even if table REST is locked down)
+        // Primary: Unified Authoritative Zero-Trust Progress RPC (saves tests, notes, flashcards, questions, AND report_task_progress!)
         let rpcPushed = false;
         try {
             const rpcRes = await supabaseRequest("rpc/update_user_progress_rpc", {
                 method: "POST",
                 body: JSON.stringify({
-                    p_user_email: user.email.trim().toLowerCase(),
+                    p_user_email: cleanUserEmail,
                     p_group: group,
                     p_tests: compactedTests,
                     p_notebook_notes: user.notebookNotes || [],
-                    p_flashcards: compactUserFlashcards(user.flashcards || []),
-                    p_last_updated: user.lastUpdated || Date.now()
+                    p_flashcards: compactedCards,
+                    p_questions: nonDefaultQuestions,
+                    p_report_task_progress: compactedRtProgress,
+                    p_last_updated: payload.last_updated,
+                    p_allow_empty_wipe: allowEmptyWipe
                 })
             });
             if (rpcRes && rpcRes.success !== false && (rpcRes.success || !rpcRes.error)) {
                 rpcPushed = true;
-            } else if (rpcRes && rpcRes.error && (String(rpcRes.error).includes("PGRST202") || String(rpcRes.error).includes("schema cache") || rpcRes.status === 404)) {
-                // Graceful backward-compatibility fallback if SQL RPC does not yet accept p_flashcards
-                const fallbackRes = await supabaseRequest("rpc/update_user_progress_rpc", {
-                    method: "POST",
-                    body: JSON.stringify({
-                        p_user_email: user.email.trim().toLowerCase(),
-                        p_group: group,
-                        p_tests: compactedTests,
-                        p_notebook_notes: user.notebookNotes || [],
-                        p_last_updated: user.lastUpdated || Date.now()
-                    })
-                });
-                if (fallbackRes && fallbackRes.success !== false && (fallbackRes.success || !fallbackRes.error)) {
-                    rpcPushed = true;
-                }
+                user._allowEmptyWipeOnce = false;
             }
         } catch (rpcErr) {
             console.warn("[SyncUsers] update_user_progress_rpc deferred:", rpcErr);
         }
 
-        // Only perform authenticated PATCH for extended delta fields if an active GoTrue session exists
-        // Never issue anonymous POST hawari_users with resolution=merge-duplicates (causes 401 code 42501 when SELECT is revoked from anon)
-        const activeBearer = await getValidSupabaseAccessToken();
-        if (activeBearer && (!rpcPushed || nonDefaultQuestions.length > 0 || Object.keys(user.reportTaskProgress || {}).length > 0)) {
-            try {
-                await supabaseRequest(`hawari_users?email=eq.${encodeURIComponent(payload.email)}&group_name=eq.${encodeURIComponent(group)}`, {
-                    method: "PATCH",
-                    headers: {
-                        "Prefer": "return=minimal"
-                    },
-                    body: JSON.stringify({
-                        questions: nonDefaultQuestions,
-                        tests: compactedTests,
-                        notebook_notes: user.notebookNotes || [],
-                        flashcards: compactUserFlashcards(user.flashcards || []),
-                        report_task_progress: compactedRtProgress,
-                        display_name: user.displayName || "",
-                        last_updated: payload.last_updated
-                    })
-                });
-            } catch (err) {
-                if (!rpcPushed) {
-                    console.warn(`[SyncUsers] Direct PATCH failed for ${user.email}, queueing offline sync:`, err);
+        // Secondary fallback ONLY if RPC failed
+        if (!rpcPushed) {
+            const activeBearer = await getValidSupabaseAccessToken();
+            if (activeBearer) {
+                try {
+                    const patchRes = await supabaseRequest(`hawari_users?email=eq.${encodeURIComponent(payload.email)}&group_name=eq.${encodeURIComponent(group)}`, {
+                        method: "PATCH",
+                        headers: {
+                            "Prefer": "return=minimal"
+                        },
+                        body: JSON.stringify({
+                            questions: nonDefaultQuestions,
+                            tests: compactedTests,
+                            notebook_notes: user.notebookNotes || [],
+                            flashcards: compactedCards,
+                            report_task_progress: compactedRtProgress,
+                            display_name: user.displayName || "",
+                            last_updated: payload.last_updated
+                        })
+                    });
+                    if (!patchRes || patchRes.success !== false) {
+                        rpcPushed = true;
+                        user._allowEmptyWipeOnce = false;
+                    }
+                } catch (err) {
+                    console.warn(`[SyncUsers] Direct PATCH fallback failed for ${cleanUserEmail}:`, err);
                 }
             }
-        } else if (!rpcPushed) {
+        }
+
+        if (!rpcPushed) {
+            allPushesSucceeded = false;
             enqueuePendingSync({
                 entityType: "student_progress",
-                id: `progress_${user.email}_${group}_${Date.now()}`,
-                email: user.email,
+                id: `progress_${cleanUserEmail}_${group}`,
+                email: cleanUserEmail,
                 group: group,
                 payload: payload
             });
@@ -4915,8 +5139,17 @@ async function syncUsersWithCloud(force = false) {
 
     // 4. Save to local storage using encrypted local helper
     encryptLocal(getGroupKey(STORAGE_KEYS.USERS), state.users);
+    return allPushesSucceeded;
     } finally {
         _isSyncInProgress = false;
+        if (_syncQueuedAfterCurrent) {
+            const runForced = _syncQueuedForce;
+            _syncQueuedAfterCurrent = false;
+            _syncQueuedForce = false;
+            setTimeout(() => {
+                syncUsersWithCloud(runForced).catch(() => {});
+            }, 150);
+        }
     }
 }
 
@@ -4992,17 +5225,17 @@ function initAuthFlow() {
     // Email Step Continue
     if (btnSendCode) {
         btnSendCode.addEventListener("click", async () => {
-            let email = emailInput.value.trim();
-            console.log("[Auth] Continue button clicked. Input email value:", email);
+            let email = normalizeEmail(emailInput.value);
+            console.log("[Auth] Continue button clicked. Normalized email value:", email);
             if (!email) {
                 showToast("Email Required", "Please enter an email address", "danger");
                 return;
             }
             if (!email.includes("@")) {
                 email += "@gmail.com";
-                emailInput.value = email;
                 console.log("[Auth] Automatically appended domain. Email is now:", email);
             }
+            emailInput.value = email;
             if (!email.endsWith("@gmail.com")) {
                 showToast("Gmail Only", "Only Gmail email accounts are allowed on this portal.", "warning");
                 return;
@@ -5026,8 +5259,8 @@ function initAuthFlow() {
             btnSendCode.innerHTML = `Continue <i class="fa-solid fa-arrow-right"></i>`;
 
             if (cloudStatus && cloudStatus.exists) {
-                // User found in cloud - update or create local record
-                let localUser = state.users.find(u => u.email.toLowerCase() === email.toLowerCase());
+                // User found in cloud - update or create local stub with lastUpdated: 0 so cloud progress is NEVER overwritten!
+                let localUser = state.users.find(u => isSameEmail(u && u.email, email));
                 if (!localUser) {
                     localUser = {
                         email: email,
@@ -5041,10 +5274,11 @@ function initAuthFlow() {
                         notebookNotes: [],
                         flashcards: [],
                         reportTaskProgress: {},
-                        lastUpdated: Date.now()
+                        lastUpdated: 0
                     };
                     state.users.push(localUser);
                 } else {
+                    localUser.email = email;
                     localUser.status = cloudStatus.status || localUser.status;
                     localUser.role = cloudStatus.role || localUser.role;
                     if (cloudStatus.displayName) localUser.displayName = cloudStatus.displayName;
@@ -5192,9 +5426,9 @@ function initAuthFlow() {
                             if (verifyRes.displayName) user.displayName = verifyRes.displayName;
                         } else {
                             user = {
-                                email: currentAuthenticatingEmail,
+                                email: normalizeEmail(currentAuthenticatingEmail),
                                 password: matchedHash,
-                                displayName: verifyRes.displayName || currentAuthenticatingEmail.split("@")[0],
+                                displayName: verifyRes.displayName || normalizeEmail(currentAuthenticatingEmail).split("@")[0],
                                 status: verifyRes.status || "approved",
                                 role: verifyRes.role || "student",
                                 dateRegistered: new Date().toLocaleDateString(),
@@ -5203,7 +5437,7 @@ function initAuthFlow() {
                                 notebookNotes: [],
                                 flashcards: [],
                                 reportTaskProgress: {},
-                                lastUpdated: Date.now()
+                                lastUpdated: 0
                             };
                             state.users.push(user);
                         }
@@ -5225,9 +5459,9 @@ function initAuthFlow() {
                                 user.password = matchedHash;
                             } else {
                                 user = {
-                                    email: currentAuthenticatingEmail,
+                                    email: normalizeEmail(currentAuthenticatingEmail),
                                     password: matchedHash,
-                                    displayName: currentAuthenticatingEmail.split("@")[0],
+                                    displayName: normalizeEmail(currentAuthenticatingEmail).split("@")[0],
                                     status: "approved",
                                     role: "student",
                                     dateRegistered: new Date().toLocaleDateString(),
@@ -5236,7 +5470,7 @@ function initAuthFlow() {
                                     notebookNotes: [],
                                     flashcards: [],
                                     reportTaskProgress: {},
-                                    lastUpdated: Date.now()
+                                    lastUpdated: 0
                                 };
                                 state.users.push(user);
                             }
@@ -5288,7 +5522,7 @@ function initAuthFlow() {
                     try {
                         // Force sync cloud progress and fetch granted book access list to avoid overwriting newer progress
                         await Promise.allSettled([
-                            syncUsersWithCloud(),
+                            syncUsersWithCloud(true),
                             fetchGrantedUsersList(true)
                         ]);
                     } catch (e) {
@@ -5471,7 +5705,7 @@ function initAuthFlow() {
                     if (cloudStatus.displayName) localUser.displayName = cloudStatus.displayName;
                 } else {
                     localUser = {
-                        email: currentAuthenticatingEmail,
+                        email: normalizeEmail(currentAuthenticatingEmail),
                         password: "",
                         displayName: cloudStatus.displayName || "",
                         status: "approved",
@@ -5482,7 +5716,7 @@ function initAuthFlow() {
                         notebookNotes: [],
                         flashcards: [],
                         reportTaskProgress: {},
-                        lastUpdated: Date.now()
+                        lastUpdated: 0
                     };
                     state.users.push(localUser);
                 }
@@ -5539,7 +5773,16 @@ function initAuthFlow() {
 
     // Logout
     function performAppLogout(reason = "", toastType = "info") {
-        saveStateToStorage();
+        // Persist locally & immediately flush any pending cloud progress BEFORE clearing currentUser!
+        saveStateToStorage(true);
+        if (state.currentUser && state.activeGroup) {
+            pushProgressKeepalive(false);
+            _hasPendingCloudSync = false;
+        }
+        if (debouncedSyncTimer) {
+            clearTimeout(debouncedSyncTimer);
+            debouncedSyncTimer = null;
+        }
         const currentTrack = state.activeGroup || "infection";
         const activeGroupKey = state.activeGroup ? getGroupKey(STORAGE_KEYS.CURRENT_USER) : null;
         state.currentUser = null;
@@ -6037,7 +6280,7 @@ function renderPublicLeaderboard(skipRpcRefresh = false) {
             let quizSolvedCount = 0;
             let quizScoreSum = 0;
             state.quizResults.forEach(res => {
-                if (res.email === user.email && res.status === "completed") {
+                if (isSameEmail(res && res.email, user.email) && res.status === "completed") {
                     quizSolvedCount++;
                     quizScoreSum += res.score;
                 }
@@ -6389,8 +6632,21 @@ function launchActiveTestScreen(testObj) {
         
         if (testTimerInterval) clearInterval(testTimerInterval);
         testTimerInterval = setInterval(() => {
+            if (!state.activeTest) {
+                clearInterval(testTimerInterval);
+                return;
+            }
             state.activeTest.timeRemaining--;
             updateTimerText(state.activeTest.timeRemaining);
+
+            // Persist remaining timer periodically every 5 seconds to survive mobile reloads
+            if (state.activeTest.timeRemaining % 5 === 0) {
+                const currentTestObj = state.tests.find(t => t.id === state.activeTest.testId);
+                if (currentTestObj) {
+                    currentTestObj.timeRemaining = state.activeTest.timeRemaining;
+                    saveStateToStorage(true);
+                }
+            }
             
             if (state.activeTest.timeRemaining <= 0) {
                 clearInterval(testTimerInterval);
@@ -6783,15 +7039,21 @@ async function selectQuestionAnswer(qId, option) {
     // Save to local storage
     if (state.activeTest.isReportTask) {
         const rtId = state.activeTest.rtId;
-        const userRecord = state.users.find(u => u.email === state.currentUser.email);
+        const userRecord = state.users.find(u => isSameEmail(u && u.email, state.currentUser && state.currentUser.email));
         if (userRecord && userRecord.reportTaskProgress && userRecord.reportTaskProgress[rtId]) {
             userRecord.reportTaskProgress[rtId].answers = { ...state.activeTest.selectedAnswers };
+            if (state.activeTest.reviewData && Object.keys(state.activeTest.reviewData).length > 0) {
+                userRecord.reportTaskProgress[rtId].reviewData = { ...state.activeTest.reviewData };
+            }
         }
         saveStateToStorage();
     } else {
         const testObj = state.tests.find(t => t.id === state.activeTest.testId);
         if (testObj) {
             testObj.answers = { ...state.activeTest.selectedAnswers };
+            if (state.activeTest.reviewData && Object.keys(state.activeTest.reviewData).length > 0) {
+                testObj.reviewData = { ...(testObj.reviewData || {}), ...state.activeTest.reviewData };
+            }
             saveStateToStorage();
         }
     }
@@ -6804,7 +7066,7 @@ async function selectQuestionAnswer(qId, option) {
     if (state.activeTest.mode === "tutor" && qObj && (!qObj.correctOption || !qObj.explanation)) {
         try {
             const group = (state.activeGroup || "infection").toLowerCase();
-            const userEmail = (state.currentUser && state.currentUser.email) ? state.currentUser.email : "";
+            const userEmail = (state.currentUser && state.currentUser.email) ? normalizeEmail(state.currentUser.email) : "";
             const examId = state.activeTest.isReportTask ? (state.activeTest.rtId || state.activeTest.testId) : (state.activeTest.testId || "tutor_step");
             const gradeRes = await supabaseRequest("rpc/submit_and_grade_exam", {
                 method: "POST",
@@ -6831,6 +7093,16 @@ async function selectQuestionAnswer(qId, option) {
                         isCorrect: res.isCorrect
                     };
 
+                    if (state.activeTest.isReportTask) {
+                        const uRec = state.users.find(u => isSameEmail(u && u.email, userEmail));
+                        if (uRec && uRec.reportTaskProgress && uRec.reportTaskProgress[state.activeTest.rtId]) {
+                            uRec.reportTaskProgress[state.activeTest.rtId].reviewData = { ...state.activeTest.reviewData };
+                        }
+                    } else {
+                        const tObj = state.tests.find(t => t.id === state.activeTest.testId);
+                        if (tObj) tObj.reviewData = { ...(tObj.reviewData || {}), ...state.activeTest.reviewData };
+                    }
+
                     saveStateToStorage();
                     updateDashboardStats();
                 }
@@ -6847,6 +7119,10 @@ async function selectQuestionAnswer(qId, option) {
             userAns: option,
             isCorrect: qObj.status === "correct"
         };
+        if (!state.activeTest.isReportTask) {
+            const tObj = state.tests.find(t => t.id === state.activeTest.testId);
+            if (tObj) tObj.reviewData = { ...(tObj.reviewData || {}), ...state.activeTest.reviewData };
+        }
         saveStateToStorage();
         updateDashboardStats();
     }
@@ -7023,9 +7299,12 @@ async function submitActiveTest() {
         }
         
         // Save to user progress record with self-contained reviewData
-        const userRecord = state.users.find(u => u.email === userEmail);
+        const userRecord = state.users.find(u => isSameEmail(u && u.email, userEmail));
         if (userRecord) {
             if (!userRecord.reportTaskProgress) userRecord.reportTaskProgress = {};
+            if (Array.isArray(userRecord.deletedReportTasks)) {
+                userRecord.deletedReportTasks = userRecord.deletedReportTasks.filter(id => id !== rtId);
+            }
             userRecord.reportTaskProgress[rtId] = {
                 answers: { ...activeTest.selectedAnswers },
                 flaggedQuestions: Array.from(activeTest.flaggedQuestions),
@@ -7038,8 +7317,9 @@ async function submitActiveTest() {
         
         state.activeTest = null;
         invalidatePublicLeaderboardCache();
-        saveStateToStorage();
-        syncUsersWithCloud().catch(err => console.warn("[Sync] Test submit cloud sync deferred:", err));
+        saveStateToStorage(true);
+        _hasPendingCloudSync = true;
+        flushPendingCloudSync(true).catch(err => console.warn("[Sync] Test submit cloud sync deferred:", err));
         
         document.getElementById("active-test-overlay").classList.add("hidden");
         document.body.style.overflow = "auto";
@@ -7100,8 +7380,9 @@ async function submitActiveTest() {
 
         state.activeTest = null;
         invalidatePublicLeaderboardCache();
-        saveStateToStorage();
-        syncUsersWithCloud().catch(err => console.warn("[Sync] Test submit cloud sync deferred:", err));
+        saveStateToStorage(true);
+        _hasPendingCloudSync = true;
+        flushPendingCloudSync(true).catch(err => console.warn("[Sync] Test submit cloud sync deferred:", err));
 
         document.getElementById("active-test-overlay").classList.add("hidden");
         document.body.style.overflow = "auto";
@@ -7121,20 +7402,27 @@ function suspendActiveTest() {
         const rtId = state.activeTest.rtId;
         
         // Save progress in user progress record
-        const userRecord = state.users.find(u => u.email === state.currentUser.email);
+        const userRecord = state.users.find(u => isSameEmail(u && u.email, state.currentUser && state.currentUser.email));
         if (userRecord) {
             if (!userRecord.reportTaskProgress) userRecord.reportTaskProgress = {};
+            if (Array.isArray(userRecord.deletedReportTasks)) {
+                userRecord.deletedReportTasks = userRecord.deletedReportTasks.filter(id => id !== rtId);
+            }
             userRecord.reportTaskProgress[rtId] = {
                 answers: { ...state.activeTest.selectedAnswers },
                 flaggedQuestions: Array.from(state.activeTest.flaggedQuestions),
                 timeRemaining: state.activeTest.timeRemaining,
                 rtDuration: state.activeTest.rtDuration,
+                mode: state.activeTest.mode,
+                reviewData: state.activeTest.reviewData ? { ...state.activeTest.reviewData } : {},
                 completed: false
             };
         }
         
         state.activeTest = null;
-        saveStateToStorage();
+        saveStateToStorage(true);
+        _hasPendingCloudSync = true;
+        flushPendingCloudSync(true).catch(() => {});
         
         document.getElementById("active-test-overlay").classList.add("hidden");
         document.body.style.overflow = "auto";
@@ -7152,10 +7440,15 @@ function suspendActiveTest() {
         testObj.answers = { ...state.activeTest.selectedAnswers };
         testObj.flaggedQuestions = Array.from(state.activeTest.flaggedQuestions);
         testObj.timeRemaining = state.activeTest.timeRemaining;
+        if (state.activeTest.reviewData && Object.keys(state.activeTest.reviewData).length > 0) {
+            testObj.reviewData = { ...(testObj.reviewData || {}), ...state.activeTest.reviewData };
+        }
         testObj.isCompleted = false; // Remains incomplete for resume
 
         state.activeTest = null;
-        saveStateToStorage();
+        saveStateToStorage(true);
+        _hasPendingCloudSync = true;
+        flushPendingCloudSync(true).catch(() => {});
 
         document.getElementById("active-test-overlay").classList.add("hidden");
         document.body.style.overflow = "auto";
@@ -7311,24 +7604,34 @@ window.deletePracticeTest = async function(testId) {
         });
     }
 
-    // 2. Delete test note mappings as well
+    // 2. Delete test note mappings as well (record deletedNoteIds tombstones)
+    const removedNoteIds = [];
     if (Array.isArray(testObj.questionIds) && Array.isArray(state.notebookNotes)) {
-        state.notebookNotes = state.notebookNotes.filter(n => !(n.type === "Question Note" && testObj.questionIds.includes(n.qId)));
+        state.notebookNotes = state.notebookNotes.filter(n => {
+            const shouldDrop = n.type === "Question Note" && testObj.questionIds.includes(n.qId);
+            if (shouldDrop && n && n.id) removedNoteIds.push(n.id);
+            return !shouldDrop;
+        });
     }
 
     // 3. Remove test from state
     state.tests.splice(testIndex, 1);
     
-    // 4. Authoritative timestamp update
+    // 4. Authoritative timestamp update + explicit deletion tombstones
     const newTimestamp = Date.now();
     const group = (state.activeGroup || "infection").toLowerCase();
-    const userEmail = (state.currentUser && state.currentUser.email ? state.currentUser.email : "").trim().toLowerCase();
+    const userEmail = normalizeEmail(state.currentUser && state.currentUser.email ? state.currentUser.email : "");
 
     if (userEmail && Array.isArray(state.users)) {
-        const localUser = state.users.find(u => u.email && u.email.toLowerCase() === userEmail);
+        const localUser = state.users.find(u => isSameEmail(u && u.email, userEmail));
         if (localUser) {
             localUser.tests = [...state.tests];
             localUser.notebookNotes = [...state.notebookNotes];
+            localUser.deletedTestIds = Array.from(new Set([...(localUser.deletedTestIds || []), testId]));
+            if (removedNoteIds.length > 0) {
+                localUser.deletedNoteIds = Array.from(new Set([...(localUser.deletedNoteIds || []), ...removedNoteIds]));
+            }
+            localUser._allowEmptyWipeOnce = true;
             localUser.lastUpdated = newTimestamp;
         }
     }
@@ -7342,7 +7645,7 @@ window.deletePracticeTest = async function(testId) {
     // 5. Save state locally
     saveStateToStorage(true);
 
-    // 6. Direct authoritative server push (RPC primary + REST PATCH fallback)
+    // 6. Direct authoritative server push (RPC primary with p_allow_empty_wipe: true + recycled questions delta)
     if (userEmail) {
         let rpcSuccess = false;
         try {
@@ -7351,13 +7654,17 @@ window.deletePracticeTest = async function(testId) {
                 body: JSON.stringify({
                     p_user_email: userEmail,
                     p_group: group,
-                    p_tests: state.tests,
+                    p_tests: compactUserTests(state.tests),
                     p_notebook_notes: state.notebookNotes,
-                    p_last_updated: newTimestamp
+                    p_questions: buildCompactedQuestionDelta(state.questions),
+                    p_last_updated: newTimestamp,
+                    p_allow_empty_wipe: true
                 })
             });
             if (rpcRes && (rpcRes.success || !rpcRes.error)) {
                 rpcSuccess = true;
+                const localUser = state.users.find(u => isSameEmail(u && u.email, userEmail));
+                if (localUser) localUser._allowEmptyWipeOnce = false;
             }
         } catch (rpcErr) {
             console.warn("[DeleteTest] RPC update deferred:", rpcErr);
@@ -7514,17 +7821,20 @@ function renderNotebook() {
             const confirmDelete = confirm("Are you sure you want to delete this note?");
             if (!confirmDelete) return;
 
+            const deletedNoteId = activeNoteId;
             state.notebookNotes = (state.notebookNotes || []).filter(n => n.id !== activeNoteId);
             activeNoteId = null;
 
             const newTimestamp = Date.now();
             const group = (state.activeGroup || "infection").toLowerCase();
-            const userEmail = (state.currentUser && state.currentUser.email ? state.currentUser.email : "").trim().toLowerCase();
+            const userEmail = normalizeEmail(state.currentUser && state.currentUser.email ? state.currentUser.email : "");
 
             if (userEmail && Array.isArray(state.users)) {
-                const localUser = state.users.find(u => u.email && u.email.toLowerCase() === userEmail);
+                const localUser = state.users.find(u => isSameEmail(u && u.email, userEmail));
                 if (localUser) {
                     localUser.notebookNotes = [...state.notebookNotes];
+                    localUser.deletedNoteIds = Array.from(new Set([...(localUser.deletedNoteIds || []), deletedNoteId]));
+                    localUser._allowEmptyWipeOnce = true;
                     localUser.lastUpdated = newTimestamp;
                 }
             }
@@ -7542,14 +7852,17 @@ function renderNotebook() {
                         body: JSON.stringify({
                             p_user_email: userEmail,
                             p_group: group,
-                            p_tests: state.tests || [],
+                            p_tests: compactUserTests(state.tests || []),
                             p_notebook_notes: state.notebookNotes || [],
-                            p_flashcards: state.flashcards || [],
-                            p_last_updated: newTimestamp
+                            p_flashcards: compactUserFlashcards(state.flashcards || []),
+                            p_last_updated: newTimestamp,
+                            p_allow_empty_wipe: true
                         })
                     });
                     if (rpcRes && rpcRes.success !== false && (rpcRes.success || !rpcRes.error)) {
                         rpcSuccess = true;
+                        const localUser = state.users.find(u => isSameEmail(u && u.email, userEmail));
+                        if (localUser) localUser._allowEmptyWipeOnce = false;
                     }
                 } catch (rpcErr) {
                     console.warn("[DeleteNote] RPC update deferred:", rpcErr);
@@ -8858,7 +9171,7 @@ function renderAdminApprovalsTab() {
         approvedBody.parentElement.classList.remove("hidden");
 
         approvedUsers.forEach(user => {
-            const isSelf = state.currentUser && state.currentUser.email === user.email;
+            const isSelf = state.currentUser && isSameEmail(state.currentUser.email, user.email);
             const tr = document.createElement("tr");
             tr.innerHTML = `
                 <td><strong>${user.email}</strong> ${isSelf ? '<span class="text-muted" style="font-size:0.8rem">(You)</span>' : ''}</td>
@@ -8967,7 +9280,7 @@ async function callAdminManageUserRpc(action, targetEmail, role = 'student', dis
 }
 
 window.updateUserDisplayName = async function(email, newName) {
-    const user = state.users.find(u => u.email === email);
+    const user = state.users.find(u => isSameEmail(u && u.email, email));
     if (!user) return;
     newName = (newName || "").trim();
     if (user.displayName === newName) return;
@@ -9023,7 +9336,7 @@ window.approveUserAdmin = async function(email, role = 'user') {
     }
 
     const assignedRole = role === "admin" ? "admin" : "student";
-    const user = state.users.find(u => u.email === email);
+    const user = state.users.find(u => isSameEmail(u && u.email, email));
     if (user) {
         user.status = "approved";
         user.role = assignedRole;
@@ -9089,7 +9402,7 @@ window.rejectUserAdmin = async function(email) {
             btn.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> Rejecting...`;
         }
 
-        state.users = state.users.filter(u => u.email !== email);
+        state.users = state.users.filter(u => !isSameEmail(u && u.email, email));
         encryptLocal(getGroupKey(STORAGE_KEYS.USERS), state.users);
         
         // 1. Try Zero-Trust RPC
@@ -9124,7 +9437,7 @@ window.toggleUserRoleAdmin = async function(email, event) {
         btn.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> Updating...`;
     }
 
-    const user = state.users.find(u => u.email === email);
+    const user = state.users.find(u => isSameEmail(u && u.email, email));
     if (user) {
         user.role = user.role === "admin" ? "student" : "admin";
         user.lastUpdated = Date.now();
@@ -9181,7 +9494,7 @@ window.deleteUserAdmin = async function(email, event) {
             btn.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> Deleting...`;
         }
 
-        state.users = state.users.filter(u => u.email !== email);
+        state.users = state.users.filter(u => !isSameEmail(u && u.email, email));
         encryptLocal(getGroupKey(STORAGE_KEYS.USERS), state.users);
         
         // 1. Try Zero-Trust RPC
@@ -11074,8 +11387,13 @@ window.removeQuestionFromEditingTask = function(idx) {
 };
 
 function loadUserSpecificProgress(email) {
-    const user = state.users.find(u => u.email === email);
+    const cleanEmail = normalizeEmail(email);
+    const user = state.users.find(u => isSameEmail(u && u.email, cleanEmail));
     if (!user) return;
+    user.email = cleanEmail;
+    if (state.currentUser && isSameEmail(state.currentUser.email, cleanEmail)) {
+        state.currentUser.email = cleanEmail;
+    }
 
     // Load base questions and merge with global template or seed for the active course
     const rawUserQuestions = Array.isArray(user.questions) ? user.questions : [];
@@ -11155,13 +11473,15 @@ function initBackupRestoreFlow() {
         btnExport.onclick = () => {
             if (!state.currentUser) return;
             
-            // Build package object
+            // Build package object (including reportTaskProgress!)
+            const userRecord = state.users.find(u => isSameEmail(u && u.email, state.currentUser.email));
             const packageObj = {
-                email: state.currentUser.email,
+                email: normalizeEmail(state.currentUser.email),
                 questions: state.questions,
                 tests: state.tests,
                 notebookNotes: state.notebookNotes,
                 flashcards: state.flashcards,
+                reportTaskProgress: (userRecord && userRecord.reportTaskProgress) ? userRecord.reportTaskProgress : {},
                 timestamp: Date.now()
             };
 
@@ -11199,7 +11519,7 @@ function initBackupRestoreFlow() {
                         return;
                     }
 
-                    if (parsed.email !== state.currentUser.email) {
+                    if (!isSameEmail(parsed.email, state.currentUser.email)) {
                         if (!confirm(`Warning: This backup belongs to another user (${parsed.email}). Do you want to overwrite your progress (${state.currentUser.email}) with their data?`)) {
                             return;
                         }
@@ -11210,14 +11530,21 @@ function initBackupRestoreFlow() {
                     state.tests = parsed.tests || [];
                     state.notebookNotes = parsed.notebookNotes || [];
                     state.flashcards = parsed.flashcards || [];
+                    const userRec = state.users.find(u => isSameEmail(u && u.email, state.currentUser.email));
+                    if (userRec && parsed.reportTaskProgress && typeof parsed.reportTaskProgress === "object") {
+                        userRec.reportTaskProgress = parsed.reportTaskProgress;
+                    }
+                    state.isUserProgressLoaded = true;
 
-                    saveStateToStorage();
-                    showToast("Restore Success", "Your progress and notebook notes have been restored successfully!", "success");
+                    saveStateToStorage(true);
+                    _hasPendingCloudSync = true;
+                    showToast("Restore Success", "Your progress and notebook notes have been restored! Syncing to cloud...", "success");
 
-                    // Reload page views
-                    setTimeout(() => {
-                        window.location.reload();
-                    }, 800);
+                    flushPendingCloudSync(true).finally(() => {
+                        setTimeout(() => {
+                            window.location.reload();
+                        }, 400);
+                    });
                 } catch (err) {
                     showToast("Error Parsing File", "Could not parse backup file.", "danger");
                 }
@@ -11268,8 +11595,8 @@ function renderReportTaskStudentView() {
         let progress = null;
 
         if (rt.isQuizArchive) {
-            // Find quiz results
-            const result = state.quizResults.find(r => r.quiz_id === rt.id && r.email === state.currentUser.email);
+            // Find quiz results (case-insensitive email match!)
+            const result = state.quizResults.find(r => r.quiz_id === rt.id && isSameEmail(r && r.email, state.currentUser && state.currentUser.email));
             if (result) {
                 const isFailed = result.status === 'failed';
                 statusHtml = isFailed
@@ -11298,7 +11625,7 @@ function renderReportTaskStudentView() {
             }
         } else {
             // Look up current user progress for Mock Exams
-            const userRecord = state.users.find(u => u.email === (state.currentUser && state.currentUser.email));
+            const userRecord = state.users.find(u => isSameEmail(u && u.email, state.currentUser && state.currentUser.email));
             progress = (userRecord && userRecord.reportTaskProgress) ? userRecord.reportTaskProgress[rt.id] : null;
 
             if (progress) {
@@ -11382,10 +11709,14 @@ function renderReportTaskStudentView() {
 
 window.retakeReportTaskStudent = function(rtId) {
     if (!confirm("Are you sure you want to retake this exam? This will clear your current score and progress for this mock exam.")) return;
-    const userRecord = state.users.find(u => u.email === state.currentUser.email);
+    const userRecord = state.users.find(u => isSameEmail(u && u.email, state.currentUser && state.currentUser.email));
     if (userRecord && userRecord.reportTaskProgress) {
         delete userRecord.reportTaskProgress[rtId];
-        saveStateToStorage();
+        userRecord.deletedReportTasks = Array.from(new Set([...(userRecord.deletedReportTasks || []), rtId]));
+        userRecord._allowEmptyWipeOnce = true;
+        saveStateToStorage(true);
+        _hasPendingCloudSync = true;
+        flushPendingCloudSync(true).catch(() => {});
         showToast("Exam Reset", "You can now start the exam again.", "success");
         renderReportTaskStudentView();
     }
@@ -11402,15 +11733,18 @@ window.retakeCourseQuizStudent = async function(quizId) {
 
     if (!confirm("هل أنت متأكد من رغبتك في إعادة هذا الاختبار كتدريب؟ سيتم إعادة تهيئة محاولتك الحالية.")) return;
     
-    const userEmail = state.currentUser ? state.currentUser.email : "";
+    const userEmail = state.currentUser ? normalizeEmail(state.currentUser.email) : "";
     if (userEmail) {
         try {
             localStorage.removeItem(`hawari_quiz_submitted_${quizId}_${userEmail}`);
+            localStorage.removeItem(`hawari_quiz_result_${quizId}_${userEmail}`);
+            localStorage.removeItem(`hawari_quiz_review_${quizId}_${userEmail}`);
+            localStorage.removeItem(`hawari_practice_quiz_draft_${quizId}_${userEmail}`);
         } catch (e) {}
     }
 
     // Optimistic UI updates: update local state immediately so user sees changes instantly
-    state.quizResults = state.quizResults.filter(res => res.quiz_id !== quizId || res.email !== userEmail);
+    state.quizResults = state.quizResults.filter(res => res.quiz_id !== quizId || !isSameEmail(res && res.email, userEmail));
     renderReportTaskStudentView();
     showToast("تم إعادة تهيئة الاختبار", "يمكنك الآن بدء جولة تدريبية جديدة.", "success");
 
@@ -11494,17 +11828,18 @@ function renderCourseQuizzesStudentView() {
     quizzes.forEach(qz => {
         const start = new Date(qz.startTime).getTime();
         const end = new Date(qz.endTime).getTime();
-        const userEmail = state.currentUser ? state.currentUser.email : "";
-        let result = state.quizResults.find(r => r.quiz_id === qz.id && r.email === userEmail);
+        const userEmail = state.currentUser ? normalizeEmail(state.currentUser.email) : "";
+        let result = state.quizResults.find(r => r.quiz_id === qz.id && isSameEmail(r && r.email, userEmail));
         if (!result && userEmail) {
             try {
-                const rawStored = localStorage.getItem(`hawari_quiz_result_${qz.id}_${userEmail}`);
+                const rawStored = localStorage.getItem(`hawari_quiz_result_${qz.id}_${userEmail}`) ||
+                    (state.currentUser && localStorage.getItem(`hawari_quiz_result_${qz.id}_${state.currentUser.email}`));
                 if (rawStored) {
                     const parsed = JSON.parse(rawStored);
                     if (parsed && typeof parsed.score === "number") {
                         result = parsed;
                         if (!Array.isArray(state.quizResults)) state.quizResults = [];
-                        const exIdx = state.quizResults.findIndex(r => r.quiz_id === qz.id && r.email === userEmail);
+                        const exIdx = state.quizResults.findIndex(r => r.quiz_id === qz.id && isSameEmail(r && r.email, userEmail));
                         if (exIdx >= 0) state.quizResults[exIdx] = result;
                         else state.quizResults.push(result);
                     }
@@ -11612,7 +11947,7 @@ window.toggleReportTaskMode = function(rtId) {
     if (labelEl) labelEl.innerText = isTimed ? "Timed Mode" : "Tutor Mode";
     if (descEl) descEl.innerText = isTimed ? "الامتحان بتايمر ووقت محدد" : "حل تدريبي مع إجابة وشرح فوري";
 
-    const userRecord = state.users.find(u => u.email === (state.currentUser && state.currentUser.email));
+    const userRecord = state.users.find(u => isSameEmail(u && u.email, state.currentUser && state.currentUser.email));
     if (userRecord && userRecord.reportTaskProgress && userRecord.reportTaskProgress[rtId]) {
         userRecord.reportTaskProgress[rtId].mode = mode;
         saveStateToStorage();
@@ -11627,7 +11962,7 @@ window.toggleActiveTestExamMode = function() {
 
     if (state.activeTest.isReportTask) {
         const rtId = state.activeTest.rtId || state.activeTest.testId;
-        const userRecord = state.users.find(u => u.email === (state.currentUser && state.currentUser.email));
+        const userRecord = state.users.find(u => isSameEmail(u && u.email, state.currentUser && state.currentUser.email));
         if (userRecord && userRecord.reportTaskProgress && userRecord.reportTaskProgress[rtId]) {
             userRecord.reportTaskProgress[rtId].mode = newMode;
             saveStateToStorage();
@@ -11681,9 +12016,12 @@ window.startReportTaskStudent = function(rtId) {
     if (!rt) return;
 
     // Look up current user progress
-    const userRecord = state.users.find(u => u.email === state.currentUser.email);
+    const userRecord = state.users.find(u => isSameEmail(u && u.email, state.currentUser && state.currentUser.email));
     if (!userRecord) return;
     if (!userRecord.reportTaskProgress) userRecord.reportTaskProgress = {};
+    if (Array.isArray(userRecord.deletedReportTasks)) {
+        userRecord.deletedReportTasks = userRecord.deletedReportTasks.filter(id => id !== rt.id);
+    }
     const progress = userRecord.reportTaskProgress[rt.id];
 
     // Determine initial mode from UI toggle, saved progress, or preference
@@ -11778,12 +12116,12 @@ window.startReportTaskStudent = function(rtId) {
             updateTimerText(state.activeTest.timeRemaining);
             
             // Save time progress periodically (every 5 seconds) to avoid losing timer state on page reloads
-            if (state.activeTest.timeRemaining % 5 === 0) {
-                const currentRecord = state.users.find(u => u.email === state.currentUser.email);
+            if (state.activeTest && state.activeTest.timeRemaining % 5 === 0) {
+                const currentRecord = state.users.find(u => isSameEmail(u && u.email, state.currentUser && state.currentUser.email));
                 if (currentRecord && currentRecord.reportTaskProgress && currentRecord.reportTaskProgress[rt.id]) {
                     currentRecord.reportTaskProgress[rt.id].timeRemaining = state.activeTest.timeRemaining;
                     currentRecord.reportTaskProgress[rt.id].mode = state.activeTest.mode;
-                    saveStateToStorage();
+                    saveStateToStorage(true);
                 }
             }
             
@@ -11815,7 +12153,7 @@ window.reviewReportTaskStudent = function(rtId) {
     if (!rt) return;
 
     // Look up current user progress
-    const userRecord = state.users.find(u => u.email === state.currentUser.email);
+    const userRecord = state.users.find(u => isSameEmail(u && u.email, state.currentUser && state.currentUser.email));
     if (!userRecord || !userRecord.reportTaskProgress) return;
     const progress = userRecord.reportTaskProgress[rt.id];
     if (!progress) return;
@@ -11886,7 +12224,7 @@ function updateDashboardStats() {
         return;
     }
 
-    const userRecord = state.users.find(u => u.email === state.currentUser.email);
+    const userRecord = state.users.find(u => isSameEmail(u && u.email, state.currentUser && state.currentUser.email));
     const progressMap = (userRecord && userRecord.reportTaskProgress) ? userRecord.reportTaskProgress : {};
     
     const publishedTasks = state.reportTasks;
@@ -11913,12 +12251,13 @@ window.startCourseQuizStudent = function(quizId) {
     const qz = state.courseQuizzes.find(q => q.id === quizId);
     if (!qz) return;
 
-    const userEmail = state.currentUser ? state.currentUser.email : "";
+    const userEmail = state.currentUser ? normalizeEmail(state.currentUser.email) : "";
     const localSubmitted = userEmail ? localStorage.getItem(`hawari_quiz_submitted_${quizId}_${userEmail}`) : null;
-    let result = state.quizResults.find(r => r.quiz_id === quizId && r.email === userEmail);
+    let result = state.quizResults.find(r => r.quiz_id === quizId && isSameEmail(r && r.email, userEmail));
     if (!result && userEmail) {
         try {
-            const rawStored = localStorage.getItem(`hawari_quiz_result_${quizId}_${userEmail}`);
+            const rawStored = localStorage.getItem(`hawari_quiz_result_${quizId}_${userEmail}`) ||
+                (state.currentUser && localStorage.getItem(`hawari_quiz_result_${quizId}_${state.currentUser.email}`));
             if (rawStored) result = JSON.parse(rawStored);
         } catch (e) {}
     }
@@ -11954,13 +12293,31 @@ window.startCourseQuizStudent = function(quizId) {
         source: q.source || ""
     }));
 
+    // Restore saved practice draft if student accidentally reloaded mid-practice-quiz
+    let initialAnswers = {};
+    let initialIdx = 0;
+    let initialTime = qz.duration * 60;
+    if (isPractice && userEmail) {
+        try {
+            const rawDraft = localStorage.getItem(`hawari_practice_quiz_draft_${qz.id}_${userEmail}`);
+            if (rawDraft) {
+                const draft = JSON.parse(rawDraft);
+                if (draft && draft.answers && typeof draft.answers === "object") {
+                    initialAnswers = draft.answers;
+                    if (typeof draft.currentQuestionIdx === "number") initialIdx = draft.currentQuestionIdx;
+                    if (typeof draft.timeRemaining === "number" && draft.timeRemaining > 0) initialTime = draft.timeRemaining;
+                }
+            }
+        } catch (e) {}
+    }
+
     state.activeQuiz = {
         quizId: qz.id,
         title: qz.title,
         questions: sanitizedQuestions,
-        answers: {},
-        currentQuestionIdx: 0,
-        timeRemaining: qz.duration * 60,
+        answers: initialAnswers,
+        currentQuestionIdx: initialIdx,
+        timeRemaining: initialTime,
         isPractice: isPractice,
         startedAt: Date.now()
     };
@@ -12119,6 +12476,17 @@ function loadQuizQuestion(idx) {
 function selectQuizOption(qIdx, optIdx) {
     if (!state.activeQuiz) return;
     state.activeQuiz.answers[qIdx] = optIdx;
+    if (state.activeQuiz.isPractice && state.currentUser && state.currentUser.email) {
+        try {
+            const cleanE = normalizeEmail(state.currentUser.email);
+            localStorage.setItem(`hawari_practice_quiz_draft_${state.activeQuiz.quizId}_${cleanE}`, JSON.stringify({
+                answers: state.activeQuiz.answers,
+                currentQuestionIdx: qIdx,
+                timeRemaining: state.activeQuiz.timeRemaining,
+                updatedAt: Date.now()
+            }));
+        } catch (e) {}
+    }
     loadQuizQuestion(qIdx);
 }
 
@@ -12332,7 +12700,7 @@ async function submitActiveQuiz() {
         console.warn("[ExamGrading] RPC server verification fallback:", rpcErr.message);
     }
 
-    const userEmail = state.currentUser ? state.currentUser.email : "";
+    const userEmail = state.currentUser ? normalizeEmail(state.currentUser.email) : "";
     const resultObj = {
         id: `${qzId}_${userEmail}`,
         quiz_id: qzId,
@@ -12350,12 +12718,13 @@ async function submitActiveQuiz() {
         try {
             localStorage.setItem(`hawari_quiz_result_${qzId}_${userEmail}`, JSON.stringify(resultObj));
             localStorage.setItem(`hawari_quiz_review_${qzId}_${userEmail}`, JSON.stringify(reviewData));
+            localStorage.removeItem(`hawari_practice_quiz_draft_${qzId}_${userEmail}`);
         } catch (e) {}
     }
 
     // Optimistic In-Memory State Update: ensures immediate local availability of result
     if (!Array.isArray(state.quizResults)) state.quizResults = [];
-    const exIdx = state.quizResults.findIndex(r => r.quiz_id === qzId && r.email === userEmail);
+    const exIdx = state.quizResults.findIndex(r => r.quiz_id === qzId && isSameEmail(r && r.email, userEmail));
     if (exIdx >= 0) {
         state.quizResults[exIdx] = { ...resultObj, reviewData };
     } else {
@@ -12394,7 +12763,7 @@ async function submitActiveQuiz() {
         if (appLayout) appLayout.style.gridTemplateColumns = "";
 
         await fetchQuizResults(state.activeGroup || "infection", true);
-        const localRes = (state.quizResults || []).find(r => r.quiz_id === qzId && r.email === userEmail);
+        const localRes = (state.quizResults || []).find(r => r.quiz_id === qzId && isSameEmail(r && r.email, userEmail));
         if (localRes) {
             localRes.reviewData = reviewData;
             localRes.score = score;
@@ -12422,21 +12791,33 @@ async function submitActiveQuiz() {
 async function submitQuizCheatZero(quizId, email) {
     const quiz = state.courseQuizzes.find(q => q.id === quizId);
     const title = quiz ? quiz.title : "Course Quiz";
+    const cleanEmail = normalizeEmail(email || (state.currentUser ? state.currentUser.email : ""));
+    const totalQs = (quiz && Array.isArray(quiz.questions)) ? quiz.questions.length : 0;
+    const resultObj = {
+        id: `${quizId}_${cleanEmail}`,
+        quiz_id: quizId,
+        email: cleanEmail,
+        score: 0,
+        total_questions: totalQs,
+        answers: {},
+        status: "failed",
+        submitted_at: new Date().toISOString()
+    };
     
     if (_activeQuizVisibilityHandler) {
         document.removeEventListener("visibilitychange", _activeQuizVisibilityHandler);
         _activeQuizVisibilityHandler = null;
     }
     localStorage.removeItem("active_quiz_session");
-    if (email) {
+    if (cleanEmail) {
         try {
-            localStorage.setItem(`hawari_quiz_submitted_${quizId}_${email}`, "1");
-            localStorage.setItem(`hawari_quiz_result_${quizId}_${email}`, JSON.stringify(resultObj));
+            localStorage.setItem(`hawari_quiz_submitted_${quizId}_${cleanEmail}`, "1");
+            localStorage.setItem(`hawari_quiz_result_${quizId}_${cleanEmail}`, JSON.stringify(resultObj));
         } catch (e) {}
     }
 
     if (!Array.isArray(state.quizResults)) state.quizResults = [];
-    const czIdx = state.quizResults.findIndex(r => r.quiz_id === quizId && r.email === email);
+    const czIdx = state.quizResults.findIndex(r => r.quiz_id === quizId && isSameEmail(r && r.email, cleanEmail));
     if (czIdx >= 0) state.quizResults[czIdx] = resultObj;
     else state.quizResults.push(resultObj);
     
@@ -12462,17 +12843,18 @@ window.reviewCourseQuizStudent = async function(quizId) {
         return;
     }
 
-    const userEmail = state.currentUser ? state.currentUser.email : "";
-    let result = (state.quizResults || []).find(r => r.quiz_id === quizId && r.email === userEmail);
+    const userEmail = state.currentUser ? normalizeEmail(state.currentUser.email) : "";
+    let result = (state.quizResults || []).find(r => r.quiz_id === quizId && isSameEmail(r && r.email, userEmail));
     if (!result && userEmail) {
         try {
-            const rawStored = localStorage.getItem(`hawari_quiz_result_${quizId}_${userEmail}`);
+            const rawStored = localStorage.getItem(`hawari_quiz_result_${quizId}_${userEmail}`) ||
+                (state.currentUser && localStorage.getItem(`hawari_quiz_result_${quizId}_${state.currentUser.email}`));
             if (rawStored) {
                 const parsed = JSON.parse(rawStored);
                 if (parsed) {
                     result = parsed;
                     if (!Array.isArray(state.quizResults)) state.quizResults = [];
-                    const exIdx = state.quizResults.findIndex(r => r.quiz_id === quizId && r.email === userEmail);
+                    const exIdx = state.quizResults.findIndex(r => r.quiz_id === quizId && isSameEmail(r && r.email, userEmail));
                     if (exIdx >= 0) state.quizResults[exIdx] = result;
                     else state.quizResults.push(result);
                 }
@@ -12483,7 +12865,7 @@ window.reviewCourseQuizStudent = async function(quizId) {
     if (!result && userEmail) {
         try {
             await fetchQuizResults(state.activeGroup || "infection", true);
-            result = (state.quizResults || []).find(r => r.quiz_id === quizId && r.email === userEmail);
+            result = (state.quizResults || []).find(r => r.quiz_id === quizId && isSameEmail(r && r.email, userEmail));
         } catch (e) {}
     }
 
@@ -12633,16 +13015,17 @@ async function hydrateQuizReviewDataOnDemand(activeQuizObj) {
         }
 
         // 3. Persist to state.quizResults and localStorage
-        const targetRes = (state.quizResults || []).find(r => r.quiz_id === quizId && r.email === userEmail);
+        const cleanUserEmail = normalizeEmail(userEmail);
+        const targetRes = (state.quizResults || []).find(r => r.quiz_id === quizId && isSameEmail(r && r.email, cleanUserEmail));
         if (targetRes && activeQuizObj.reviewData) {
             targetRes.reviewData = {
                 ...(targetRes.reviewData || {}),
                 ...activeQuizObj.reviewData
             };
         }
-        if (userEmail && activeQuizObj.reviewData) {
+        if (cleanUserEmail && activeQuizObj.reviewData) {
             try {
-                localStorage.setItem(`hawari_quiz_review_${quizId}_${userEmail}`, JSON.stringify(activeQuizObj.reviewData));
+                localStorage.setItem(`hawari_quiz_review_${quizId}_${cleanUserEmail}`, JSON.stringify(activeQuizObj.reviewData));
             } catch (e) {}
         }
 
@@ -13194,7 +13577,7 @@ async function dbPost(table, payload) {
     let localData = getLocalData(localKey);
     let idx = -1;
     if (table === "hawari_video_requests" && payload.email && payload.course_id) {
-        idx = localData.findIndex(row => String(row.email) === String(payload.email) && String(row.course_id) === String(payload.course_id));
+        idx = localData.findIndex(row => isSameEmail(row && row.email, payload.email) && String(row.course_id) === String(payload.course_id));
     } else {
         const idKey = payload.id ? 'id' : (payload.email ? 'email' : null);
         if (idKey) {
@@ -16486,12 +16869,18 @@ function decompressAnnotations(compressed) {
 async function fetchBookCloudAnnotations() {
     if (!state.currentUser || !state.activeGroup || !bookState.activeBookFile) return;
     const docId = bookState.activeBookFile.id;
-    const email = state.currentUser.email;
+    const rawEmail = state.currentUser.email;
+    const email = normalizeEmail(rawEmail);
 
-    const local = localStorage.getItem(`hawari_anns_${email}_${docId}`);
+    let localParsed = null;
+    const local = localStorage.getItem(`hawari_anns_${email}_${docId}`) ||
+        (rawEmail !== email ? localStorage.getItem(`hawari_anns_${rawEmail}_${docId}`) : null);
     if (local) {
         try {
-            bookState.annotations = JSON.parse(local);
+            localParsed = JSON.parse(local);
+            if (localParsed && typeof localParsed === "object") {
+                bookState.annotations = { ...localParsed };
+            }
         } catch (e) {}
     }
 
@@ -16499,9 +16888,11 @@ async function fetchBookCloudAnnotations() {
         const query = `hawari_book_annotations?email=eq.${encodeURIComponent(email)}&document_id=eq.${docId}`;
         const records = await supabaseRequest(query);
         if (!bookState.cloudAnnotationIds) bookState.cloudAnnotationIds = {};
+        const cloudPageSet = new Set();
         if (Array.isArray(records) && records.length > 0) {
             records.forEach(row => {
                 if (row.page_number) {
+                    cloudPageSet.add(String(row.page_number));
                     if (row.id) {
                         bookState.cloudAnnotationIds[row.page_number] = row.id;
                     }
@@ -16513,6 +16904,28 @@ async function fetchBookCloudAnnotations() {
             });
             localStorage.setItem(`hawari_anns_${email}_${docId}`, JSON.stringify(bookState.annotations));
             console.log(`[BookSync] Fetched and decompressed cloud annotations for ${records.length} pages.`);
+        }
+
+        // Auto-rescue & backfill any local annotations that had not synced to cloud previously
+        if (localParsed && typeof localParsed === "object") {
+            const accessInfo = getBookAccessLevel(state.currentUser);
+            if (accessInfo && accessInfo.isFullGrant) {
+                let queuedBackfill = false;
+                Object.keys(localParsed).forEach(pKey => {
+                    const arr = localParsed[pKey];
+                    if (Array.isArray(arr) && arr.length > 0 && !cloudPageSet.has(String(pKey))) {
+                        const pageNum = parseInt(pKey, 10);
+                        if (!isNaN(pageNum) && pageNum >= 1) {
+                            pendingPagesToSync.add(pageNum);
+                            queuedBackfill = true;
+                        }
+                    }
+                });
+                if (queuedBackfill) {
+                    localStorage.setItem(`hawari_anns_${email}_${docId}`, JSON.stringify(bookState.annotations));
+                    flushPendingAnnotationsSync().catch(() => {});
+                }
+            }
         }
     } catch (e) {
         console.warn("[BookSync] Cloud annotations fetch fallback:", e);
@@ -16533,7 +16946,7 @@ async function saveBookPageAnnotationToCloud(page) {
     }
 
     const docId = bookState.activeBookFile.id;
-    const email = state.currentUser.email;
+    const email = normalizeEmail(state.currentUser.email);
 
     // Immediately save standard JSON to LocalStorage (local first)
     localStorage.setItem(`hawari_anns_${email}_${docId}`, JSON.stringify(bookState.annotations));
@@ -16541,17 +16954,17 @@ async function saveBookPageAnnotationToCloud(page) {
     // Register page for cloud syncing
     pendingPagesToSync.add(page);
 
-    // Debounce the cloud write by 5 seconds
+    // Debounce the cloud write by 2.5 seconds
     if (saveAnnotationsTimeout) clearTimeout(saveAnnotationsTimeout);
     saveAnnotationsTimeout = setTimeout(async () => {
         await flushPendingAnnotationsSync();
-    }, 5000);
+    }, 2500);
 }
 
 async function flushPendingAnnotationsSync() {
     if (!state.currentUser || !state.activeGroup || !bookState.activeBookFile) return;
     const docId = bookState.activeBookFile.id;
-    const email = state.currentUser.email.trim().toLowerCase();
+    const email = normalizeEmail(state.currentUser.email);
     const group = (state.activeGroup || "infection").toLowerCase();
     const pagesArray = Array.from(pendingPagesToSync);
     pendingPagesToSync.clear();
@@ -16561,9 +16974,11 @@ async function flushPendingAnnotationsSync() {
     for (const p of pagesArray) {
         const pageData = bookState.annotations[p] || [];
         const compressedPayload = compressAnnotations(pageData);
+        const deterministicId = bookState.cloudAnnotationIds[p] || `${email}_${docId}_p${p}`;
 
         try {
             const payload = {
+                id: deterministicId,
                 email: email,
                 group_name: group,
                 document_id: docId,

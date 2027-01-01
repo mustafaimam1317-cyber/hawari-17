@@ -1711,6 +1711,10 @@ async function selectCourseTrack(groupName) {
     state.questions = [];
     state.notebookNotes = [];
     state.flashcards = [];
+    activeFlashcardDeck = "all";
+    activeFlashcardIdx = 0;
+    activeFlashcardDueOnly = false;
+    activeFlashcardSearchQuery = "";
     state.reportTasks = [];
     state.courseQuizzes = [];
     state.quizResults = [];
@@ -1954,6 +1958,10 @@ function switchCourseTrack() {
     state.notebookNotes = [];
     state.flashcards = [];
     if (window.HawariFlashcardsCacheEngine) window.HawariFlashcardsCacheEngine.clearMemoryCache();
+    activeFlashcardDeck = "all";
+    activeFlashcardIdx = 0;
+    activeFlashcardDueOnly = false;
+    activeFlashcardSearchQuery = "";
     state.reportTasks = [];
     state.courseQuizzes = [];
     state.quizResults = [];
@@ -4825,6 +4833,9 @@ async function syncUsersWithCloud(force = false) {
     }
 
     try {
+        if ((!cloudRecords || !Array.isArray(cloudRecords) || cloudRecords.length === 0) && isAdmin && adminOwnRow) {
+            cloudRecords = [adminOwnRow];
+        }
         if (cloudRecords && Array.isArray(cloudRecords)) {
             // Map cloud database rows to user object structure
             const cloudUsers = cloudRecords.map(row => {
@@ -5011,7 +5022,14 @@ async function syncUsersWithCloud(force = false) {
                                 const lcTime = lc.lastReviewDate || lc.lastUpdated || 0;
                                 const ccTime = cc.lastReviewDate || cc.lastUpdated || 0;
                                 if (ccTime > lcTime) {
-                                    cardMap.set(cc.id, cc);
+                                    cardMap.set(cc.id, {
+                                        ...lc,
+                                        ...cc,
+                                        front: cc.front || lc.front,
+                                        back: cc.back || lc.back,
+                                        deck: cc.deck || lc.deck,
+                                        category: cc.category || lc.category || cc.deck || lc.deck
+                                    });
                                 }
                             }
                         });
@@ -5066,6 +5084,7 @@ async function syncUsersWithCloud(force = false) {
                         state.tests = lu.tests || [];
                         state.notebookNotes = lu.notebookNotes || [];
                         state.flashcards = lu.flashcards || [];
+                        loadUserSpecificProgress(state.currentUser.email);
                         if (lu.questions && lu.questions.length > 0) {
                             const templateQuestions = (globalQuestionsCache && globalQuestionsCache.length > 0) ? globalQuestionsCache : getGroupQuestionsSeed();
                             state.questions = mergeQuestionsWithGlobal(lu.questions, templateQuestions);
@@ -5081,6 +5100,7 @@ async function syncUsersWithCloud(force = false) {
                         state.tests = Array.isArray(cu.tests) ? cu.tests : [];
                         state.notebookNotes = Array.isArray(cu.notebookNotes) ? cu.notebookNotes : [];
                         state.flashcards = Array.isArray(cu.flashcards) && cu.flashcards.length > 0 ? cu.flashcards : state.flashcards;
+                        loadUserSpecificProgress(state.currentUser.email);
                         if (Array.isArray(cu.questions) && cu.questions.length > 0) {
                             const templateQuestions = (globalQuestionsCache && globalQuestionsCache.length > 0) ? globalQuestionsCache : getGroupQuestionsSeed();
                             state.questions = mergeQuestionsWithGlobal(cu.questions, templateQuestions);
@@ -8115,20 +8135,22 @@ function initEditorToolbarActions(editorEl, saveCallback) {
 
 // ================= VIEW: ADMIN PANEL =================
 function renderAdminPanel() {
-    // Setup tab toggling
-    const tabBtns = document.querySelectorAll(".admin-tab-btn");
+    // Setup tab toggling (strictly scoped to #admin-panel-view so #flashcards-view sub-tabs are NEVER overwritten!)
+    const tabBtns = document.querySelectorAll("#admin-panel-view .admin-tab-btn[data-target]");
     tabBtns.forEach(btn => {
         btn.onclick = () => {
+            const target = btn.getAttribute("data-target");
+            const targetEl = target ? document.getElementById(target) : null;
+            if (!targetEl) return;
+
             tabBtns.forEach(b => b.classList.remove("active"));
             btn.classList.add("active");
-            
-            const target = btn.getAttribute("data-target");
             state.adminActiveTab = target;
             
-            document.querySelectorAll(".admin-tab-content").forEach(content => {
+            document.querySelectorAll("#admin-panel-view .admin-tab-content").forEach(content => {
                 content.classList.remove("active");
             });
-            document.getElementById(target).classList.add("active");
+            targetEl.classList.add("active");
             const mainContainer = document.querySelector(".main-content");
             if (mainContainer) mainContainer.scrollTop = 0;
 
@@ -10021,16 +10043,196 @@ const HawariFlashcardsCacheEngine = {
 
     clearMemoryCache() {
         this._memoryCache = {};
+    },
+
+    _cloudSyncPromises: {},
+    async syncOfficialFlashcardsFromCloud(course = (state.activeGroup || "infection").toLowerCase(), forceRefresh = false) {
+        const group = (course || "infection").toLowerCase();
+        const syncedKey = `${FLASHCARDS_CACHE_KEY_PREFIX}${group}_synced_at`;
+        const now = Date.now();
+        const TTL_MS = 24 * 60 * 60 * 1000; // 24h client cache -> near-zero Supabase egress
+
+        if (!forceRefresh) {
+            try {
+                const lastSynced = Number(localStorage.getItem(syncedKey)) || 0;
+                if (lastSynced > 0 && (now - lastSynced < TTL_MS)) {
+                    return this.getOfficialCardsSync(group);
+                }
+            } catch (e) {}
+        }
+
+        if (this._cloudSyncPromises[group]) {
+            return this._cloudSyncPromises[group];
+        }
+
+        if (typeof supabaseRequest !== "function") {
+            return this.getOfficialCardsSync(group);
+        }
+
+        this._cloudSyncPromises[group] = supabaseRequest(
+            `hawari_official_flashcards?course=eq.${encodeURIComponent(group)}&order=card_order.asc&limit=1000`
+        ).then(cloudRecords => {
+            if (!Array.isArray(cloudRecords)) return this.getOfficialCardsSync(group);
+            try { localStorage.setItem(syncedKey, String(Date.now())); } catch (e) {}
+
+            // Never wipe local Infection/Dermatology seed or fresh local admin cards if cloud returns empty during offline/proxy glitch
+            const existingLocal = this.getOfficialCardsSync(group);
+            if (cloudRecords.length === 0 && (group === "infection" || group === "dermatology" || (!forceRefresh && existingLocal.length > 0))) {
+                return existingLocal;
+            }
+
+            const mapped = cloudRecords.map((row, idx) => ({
+                id: row.id,
+                card_order: row.card_order || (idx + 1),
+                course: (row.course || group).toLowerCase(),
+                deck: row.deck || "General",
+                category: row.deck || "General",
+                front: row.front || "",
+                back: row.back || "",
+                status: "review",
+                state: "new",
+                repetitions: 0,
+                interval: 0,
+                easeFactor: 2.5,
+                nextReviewDate: 0,
+                lastReviewDate: null,
+                isOfficial: true
+            }));
+
+            this.setCachedCards(group, mapped);
+            if (group === "infection") {
+                window.OFFICIAL_INFECTION_FLASHCARDS = mapped;
+            } else if (group === "dermatology") {
+                window.OFFICIAL_DERMA_FLASHCARDS = mapped;
+            }
+
+            // Merge fresh official cards with current user's SM-2 progress & personal cards if still on same track
+            if ((state.activeGroup || "").toLowerCase() === group) {
+                const uRec = state.currentUser && Array.isArray(state.users)
+                    ? state.users.find(u => u.email && u.email.toLowerCase() === state.currentUser.email.toLowerCase())
+                    : null;
+                const deletedPersonalSet = new Set(Array.isArray(uRec ? uRec.deletedPersonalFlashcards : null) ? uRec.deletedPersonalFlashcards : []);
+                const userReviewMap = new Map();
+                const personalCards = [];
+                (state.flashcards || []).forEach(c => {
+                    if (!c || !c.id) return;
+                    if (c.isOfficial === false) {
+                        if (!deletedPersonalSet.has(c.id)) personalCards.push(c);
+                    } else {
+                        userReviewMap.set(c.id, c);
+                    }
+                });
+                const mergedOfficial = mapped.map(baseCard => {
+                    const uProg = userReviewMap.get(baseCard.id);
+                    if (uProg) {
+                        return normalizeSm2Card({
+                            ...baseCard,
+                            repetitions: uProg.repetitions !== undefined ? uProg.repetitions : baseCard.repetitions,
+                            interval: uProg.interval !== undefined ? uProg.interval : baseCard.interval,
+                            easeFactor: uProg.easeFactor !== undefined ? uProg.easeFactor : baseCard.easeFactor,
+                            nextReviewDate: uProg.nextReviewDate !== undefined ? uProg.nextReviewDate : baseCard.nextReviewDate,
+                            lastReviewDate: uProg.lastReviewDate !== undefined ? uProg.lastReviewDate : baseCard.lastReviewDate,
+                            state: uProg.state || baseCard.state,
+                            status: uProg.status || baseCard.status
+                        });
+                    }
+                    return normalizeSm2Card({ ...baseCard });
+                });
+                state.flashcards = [...mergedOfficial, ...personalCards.map(c => normalizeSm2Card(c))];
+                if (state.currentUser) state.currentUser.flashcards = state.flashcards;
+                if (typeof saveStateToStorage === "function") saveStateToStorage(true);
+            }
+            return mapped;
+        }).catch(err => {
+            console.warn("[FlashcardsCache] Cloud sync deferred:", err);
+            return this.getOfficialCardsSync(group);
+        }).finally(() => {
+            delete this._cloudSyncPromises[group];
+        });
+
+        return this._cloudSyncPromises[group];
+    },
+
+    invalidateCloudSyncTimestamp(course = (state.activeGroup || "infection").toLowerCase()) {
+        const group = (course || "infection").toLowerCase();
+        try { localStorage.removeItem(`${FLASHCARDS_CACHE_KEY_PREFIX}${group}_synced_at`); } catch (e) {}
+    },
+
+    markCloudSyncedNow(course = (state.activeGroup || "infection").toLowerCase()) {
+        const group = (course || "infection").toLowerCase();
+        try { localStorage.setItem(`${FLASHCARDS_CACHE_KEY_PREFIX}${group}_synced_at`, String(Date.now())); } catch (e) {}
     }
 };
 
 window.HawariFlashcardsCacheEngine = HawariFlashcardsCacheEngine;
+
+async function pushOfficialFlashcardUpsertToCloud(card) {
+    if (!card || !card.id || !state.currentUser) return { success: false, error: "Not authenticated" };
+    const course = (card.course || state.activeGroup || "infection").toLowerCase();
+    const adminEmail = (state.currentUser.email || "").trim().toLowerCase();
+    const adminHash = state.currentUser.password || "";
+    try {
+        const res = await supabaseRequest("rpc/admin_manage_official_flashcard_rpc", {
+            method: "POST",
+            body: JSON.stringify({
+                p_admin_email: adminEmail,
+                p_admin_hash: adminHash,
+                p_action: "upsert",
+                p_payload: {
+                    id: card.id,
+                    course,
+                    deck: card.deck || card.category || "General",
+                    front: card.front,
+                    back: card.back,
+                    card_order: card.card_order || null
+                }
+            })
+        });
+        if (res && res.success) {
+            HawariFlashcardsCacheEngine.markCloudSyncedNow(course);
+            return res;
+        }
+        return res || { success: false, error: "RPC unavailable" };
+    } catch (err) {
+        console.warn("[FlashcardsCloudSync] Upsert failed:", err);
+        return { success: false, error: String(err && err.message ? err.message : err) };
+    }
+}
+
+async function pushOfficialFlashcardDeleteToCloud(cardId, course = state.activeGroup) {
+    if (!cardId || !state.currentUser) return { success: false, error: "Not authenticated" };
+    const cleanCourse = (course || "infection").toLowerCase();
+    const adminEmail = (state.currentUser.email || "").trim().toLowerCase();
+    const adminHash = state.currentUser.password || "";
+    try {
+        const res = await supabaseRequest("rpc/admin_manage_official_flashcard_rpc", {
+            method: "POST",
+            body: JSON.stringify({
+                p_admin_email: adminEmail,
+                p_admin_hash: adminHash,
+                p_action: "delete",
+                p_payload: { id: cardId, course: cleanCourse }
+            })
+        });
+        if (res && res.success) {
+            HawariFlashcardsCacheEngine.markCloudSyncedNow(cleanCourse);
+            return res;
+        }
+        return res || { success: false, error: "RPC unavailable" };
+    } catch (err) {
+        console.warn("[FlashcardsCloudSync] Delete failed:", err);
+        return { success: false, error: String(err && err.message ? err.message : err) };
+    }
+}
 
 // ================= ANKI / SM-2 SPACED REPETITION ENGINE & DECK SYSTEM =================
 
 let activeFlashcardIdx = 0;
 let activeFlashcardTab = "official"; // "official" | "personal"
 let activeFlashcardDeck = "all"; // "all" | specific deck name
+let activeFlashcardDueOnly = false;
+let activeFlashcardSearchQuery = "";
+let _fcSearchDebounceTimer = null;
 let _isFlashcardKeybound = false;
 
 function normalizeSm2Card(card) {
@@ -10202,6 +10404,87 @@ function renderFlashcardsView() {
             const modal = document.getElementById("modal-create-flashcard");
             if (modal) modal.classList.remove("hidden");
         };
+    }
+
+    // Bind Search Input, Clear Button, Due Today Filter & Empty Reset
+    const searchInputEl = document.getElementById("flashcard-search-input");
+    const searchClearBtn = document.getElementById("btn-fc-search-clear");
+    const btnFilterAll = document.getElementById("btn-fc-filter-all");
+    const btnFilterDue = document.getElementById("btn-fc-filter-due");
+    const btnEmptyReset = document.getElementById("btn-fc-empty-reset");
+
+    if (searchInputEl && !searchInputEl.dataset.bound) {
+        searchInputEl.dataset.bound = "true";
+        searchInputEl.addEventListener("input", () => {
+            const val = searchInputEl.value || "";
+            if (searchClearBtn) searchClearBtn.classList.toggle("hidden", val.length === 0);
+            if (_fcSearchDebounceTimer) clearTimeout(_fcSearchDebounceTimer);
+            _fcSearchDebounceTimer = setTimeout(() => {
+                activeFlashcardSearchQuery = val.trim().toLowerCase();
+                activeFlashcardIdx = 0;
+                renderFlashcardsView();
+            }, 120);
+        });
+    }
+    if (searchInputEl && searchInputEl.value.trim().toLowerCase() !== activeFlashcardSearchQuery) {
+        searchInputEl.value = activeFlashcardSearchQuery;
+        if (searchClearBtn) searchClearBtn.classList.toggle("hidden", activeFlashcardSearchQuery.length === 0);
+    }
+    if (searchClearBtn && !searchClearBtn.dataset.bound) {
+        searchClearBtn.dataset.bound = "true";
+        searchClearBtn.onclick = () => {
+            activeFlashcardSearchQuery = "";
+            activeFlashcardIdx = 0;
+            if (searchInputEl) {
+                searchInputEl.value = "";
+                searchInputEl.focus();
+            }
+            searchClearBtn.classList.add("hidden");
+            renderFlashcardsView();
+        };
+    }
+    if (btnFilterAll && !btnFilterAll.dataset.bound) {
+        btnFilterAll.dataset.bound = "true";
+        btnFilterAll.onclick = () => {
+            activeFlashcardDueOnly = false;
+            activeFlashcardIdx = 0;
+            renderFlashcardsView();
+        };
+    }
+    if (btnFilterDue && !btnFilterDue.dataset.bound) {
+        btnFilterDue.dataset.bound = "true";
+        btnFilterDue.onclick = () => {
+            activeFlashcardDueOnly = true;
+            activeFlashcardIdx = 0;
+            renderFlashcardsView();
+        };
+    }
+    if (btnEmptyReset && !btnEmptyReset.dataset.bound) {
+        btnEmptyReset.dataset.bound = "true";
+        btnEmptyReset.onclick = () => {
+            activeFlashcardDueOnly = false;
+            activeFlashcardSearchQuery = "";
+            activeFlashcardDeck = "all";
+            activeFlashcardIdx = 0;
+            if (searchInputEl) searchInputEl.value = "";
+            if (searchClearBtn) searchClearBtn.classList.add("hidden");
+            renderFlashcardsView();
+        };
+    }
+
+    // Background 24h-cached cloud sync for official cards (near-zero Supabase egress)
+    if (activeFlashcardTab === "official" && window.HawariFlashcardsCacheEngine) {
+        const curGrp = (state.activeGroup || "infection").toLowerCase();
+        const syncedKey = `${FLASHCARDS_CACHE_KEY_PREFIX}${curGrp}_synced_at`;
+        let lastSyncAt = 0;
+        try { lastSyncAt = Number(localStorage.getItem(syncedKey)) || 0; } catch (e) {}
+        if (!lastSyncAt || (Date.now() - lastSyncAt >= 24 * 60 * 60 * 1000)) {
+            HawariFlashcardsCacheEngine.syncOfficialFlashcardsFromCloud(curGrp, false).then(() => {
+                if (state.activeView === "flashcards") {
+                    renderFlashcardsView();
+                }
+            }).catch(() => {});
+        }
     }
 
     // Bind Create Personal Flashcard Form
@@ -10385,35 +10668,72 @@ function renderFlashcardsView() {
     }
 
     // Filter cards by selected Deck
-    let list = tabCards;
+    let deckList = tabCards;
     if (activeFlashcardDeck !== "all") {
-        list = tabCards.filter(c => (c.deck || c.category || "General") === activeFlashcardDeck);
+        deckList = tabCards.filter(c => (c.deck || c.category || "General") === activeFlashcardDeck);
     }
 
-    // Stats calculations
+    // Stats calculations (always based on the active deck so student sees true Due vs Total)
     const dueLbl = document.getElementById("flashcard-stat-due");
     const learningLbl = document.getElementById("flashcard-stat-learning");
     const masteredLbl = document.getElementById("flashcard-stat-mastered");
     const totalLbl = document.getElementById("flashcard-stat-total");
+    const dueBadgeEl = document.getElementById("fc-due-filter-badge");
 
     const emptyState = document.getElementById("flashcards-empty-state");
+    const emptyTitle = document.getElementById("flashcards-empty-title");
+    const emptyDesc = document.getElementById("flashcards-empty-desc");
+    const emptyResetBtn = document.getElementById("btn-fc-empty-reset");
     const playLayout = document.getElementById("flashcards-play-layout");
     const sessionCompleteEl = document.getElementById("flashcards-session-complete");
 
-    const dueCount = list.filter(c => isCardDueForReview(c)).length;
-    const learningCount = list.filter(c => c.state === "learning" || (c.repetitions > 0 && c.repetitions < 3)).length;
-    const masteredCount = list.filter(c => c.status === "mastered" || c.state === "mastered").length;
+    const dueCount = deckList.filter(c => isCardDueForReview(c)).length;
+    const learningCount = deckList.filter(c => c.state === "learning" || (c.repetitions > 0 && c.repetitions < 3)).length;
+    const masteredCount = deckList.filter(c => c.status === "mastered" || c.state === "mastered").length;
 
     if (dueLbl) dueLbl.innerText = dueCount;
     if (learningLbl) learningLbl.innerText = learningCount;
     if (masteredLbl) masteredLbl.innerText = masteredCount;
-    if (totalLbl) totalLbl.innerText = list.length;
+    if (totalLbl) totalLbl.innerText = deckList.length;
+    if (dueBadgeEl) dueBadgeEl.innerText = dueCount;
 
-    // Handle Empty State
+    if (btnFilterAll) btnFilterAll.classList.toggle("active", !activeFlashcardDueOnly);
+    if (btnFilterDue) btnFilterDue.classList.toggle("active", activeFlashcardDueOnly);
+
+    // Apply Search Query & Due Today filter
+    let list = deckList;
+    if (activeFlashcardSearchQuery) {
+        const q = activeFlashcardSearchQuery;
+        list = list.filter(c =>
+            String(c.front || "").toLowerCase().includes(q) ||
+            String(c.back || "").toLowerCase().includes(q) ||
+            String(c.deck || c.category || "").toLowerCase().includes(q)
+        );
+    }
+    if (activeFlashcardDueOnly) {
+        list = list.filter(c => isCardDueForReview(c));
+    }
+
+    // Handle Empty State (tailored message for Search vs Due Completed vs Empty Deck)
     if (list.length === 0) {
         if (emptyState) emptyState.classList.remove("hidden");
         if (playLayout) playLayout.classList.add("hidden");
         if (sessionCompleteEl) sessionCompleteEl.classList.add("hidden");
+        if (emptyTitle && emptyDesc) {
+            if (activeFlashcardSearchQuery) {
+                emptyTitle.innerText = "No Matching Flashcards";
+                emptyDesc.innerText = `No flashcards matched "${activeFlashcardSearchQuery}". Try another keyword or clear your search.`;
+                if (emptyResetBtn) emptyResetBtn.classList.remove("hidden");
+            } else if (activeFlashcardDueOnly && deckList.length > 0) {
+                emptyTitle.innerText = "All Due Cards Completed! 🎉";
+                emptyDesc.innerText = "You have finished all cards due for review today in this deck. Great work!";
+                if (emptyResetBtn) emptyResetBtn.classList.remove("hidden");
+            } else {
+                emptyTitle.innerText = "No Flashcards in this Deck";
+                emptyDesc.innerText = "No cards found matching the selected deck or category. Choose another deck or add a new card.";
+                if (emptyResetBtn) emptyResetBtn.classList.add("hidden");
+            }
+        }
         return;
     } else {
         if (emptyState) emptyState.classList.add("hidden");
@@ -10667,10 +10987,40 @@ function renderAdminFlashcardsTab() {
             if (state.currentUser) state.currentUser.flashcards = state.flashcards;
             saveStateToStorage();
         }
+    } else if (!(state.flashcards || []).some(c => c && c.isOfficial !== false)) {
+        const baseOfficial = HawariFlashcardsCacheEngine.getOfficialCardsSync(activeCourse);
+        if (Array.isArray(baseOfficial) && baseOfficial.length > 0) {
+            const uRec = state.currentUser && Array.isArray(state.users)
+                ? state.users.find(u => u.email && u.email.toLowerCase() === state.currentUser.email.toLowerCase())
+                : null;
+            const deletedPersonalSet = new Set(Array.isArray(uRec ? uRec.deletedPersonalFlashcards : null) ? uRec.deletedPersonalFlashcards : []);
+            const personalCards = (state.flashcards || []).filter(c => c && c.isOfficial === false && !deletedPersonalSet.has(c.id));
+            state.flashcards = [...baseOfficial.map(c => normalizeSm2Card({ ...c })), ...personalCards];
+            if (state.currentUser) state.currentUser.flashcards = state.flashcards;
+        }
     }
 
     if (!state.flashcards) state.flashcards = [];
     state.flashcards.forEach(c => normalizeSm2Card(c));
+
+    // Background 24h-TTL cloud sync for admin official flashcards view
+    if (window.HawariFlashcardsCacheEngine) {
+        const syncedKey = `${FLASHCARDS_CACHE_KEY_PREFIX}${activeCourse}_synced_at`;
+        let lastSyncAt = 0;
+        try { lastSyncAt = Number(localStorage.getItem(syncedKey)) || 0; } catch (e) {}
+        if (!lastSyncAt || (Date.now() - lastSyncAt >= 24 * 60 * 60 * 1000)) {
+            const prevCount = (state.flashcards || []).filter(c => c && c.isOfficial !== false).length;
+            HawariFlashcardsCacheEngine.syncOfficialFlashcardsFromCloud(activeCourse, false).then(resCards => {
+                const newCount = Array.isArray(resCards) ? resCards.length : 0;
+                if (state.activeView === "admin-panel" && newCount !== prevCount) {
+                    renderAdminFlashcardsTab();
+                }
+            }).catch(() => {});
+        }
+    }
+
+    // Scope admin list & deck counts strictly to official cards
+    const officialAdminCards = (state.flashcards || []).filter(c => c && c.isOfficial !== false);
 
     // Populate Datalist with existing Decks for smart autocomplete
     const datalist = document.getElementById("admin-fc-category-list");
@@ -10678,7 +11028,7 @@ function renderAdminFlashcardsTab() {
     const totalBadge = document.getElementById("admin-fc-total-badge");
 
     const decksMap = {};
-    state.flashcards.forEach(c => {
+    officialAdminCards.forEach(c => {
         const d = c.deck || c.category || "General";
         decksMap[d] = (decksMap[d] || 0) + 1;
     });
@@ -10698,12 +11048,12 @@ function renderAdminFlashcardsTab() {
 
     if (deckFilterSelect) {
         const currentVal = deckFilterSelect.value || "all";
-        deckFilterSelect.innerHTML = `<option value="all">📁 All Decks (${state.flashcards.length})</option>` +
+        deckFilterSelect.innerHTML = `<option value="all">📁 All Decks (${officialAdminCards.length})</option>` +
             uniqueDecks.map(d => `<option value="${d}" ${currentVal === d ? "selected" : ""}>📁 ${d} (${decksMap[d]})</option>`).join("");
     }
 
     if (totalBadge) {
-        totalBadge.innerText = `${state.flashcards.length} Cards across ${uniqueDecks.length} Decks`;
+        totalBadge.innerText = `${officialAdminCards.length} Cards across ${uniqueDecks.length} Decks`;
     }
 
     // Search query & Deck filter
@@ -10717,9 +11067,121 @@ function renderAdminFlashcardsTab() {
     const query = searchInput ? searchInput.value.trim().toLowerCase() : "";
     const selectedDeck = deckFilterSelect ? deckFilterSelect.value : "all";
 
+    // Admin Cloud Sync Button binding (MUST run BEFORE empty-list early return!)
+    const syncCloudBtn = document.getElementById("btn-admin-fc-sync-cloud");
+    const cloudStatusEl = document.getElementById("admin-fc-cloud-status");
+    if (syncCloudBtn && !syncCloudBtn.dataset.bound) {
+        syncCloudBtn.dataset.bound = "true";
+        syncCloudBtn.onclick = async () => {
+            const origHtml = syncCloudBtn.innerHTML;
+            syncCloudBtn.disabled = true;
+            syncCloudBtn.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> Syncing...`;
+            try {
+                const synced = await HawariFlashcardsCacheEngine.syncOfficialFlashcardsFromCloud(activeCourse, true);
+                const count = Array.isArray(synced) ? synced.length : 0;
+                if (cloudStatusEl) {
+                    cloudStatusEl.innerHTML = `<i class="fa-solid fa-cloud-check" style="color:var(--color-success);"></i> Cloud Synced (${count} official cards)`;
+                }
+                showToast("تمت المزامنة", `تم تحديث ${count} بطاقة رسمية من السحابة.`, "success");
+                renderAdminFlashcardsTab();
+                if (state.activeView === "flashcards") renderFlashcardsView();
+            } catch (syncErr) {
+                showToast("تعذرت المزامنة", "تحقق من الاتصال بالإنترنت وحاول مرة أخرى.", "warning");
+            } finally {
+                syncCloudBtn.disabled = false;
+                syncCloudBtn.innerHTML = origHtml;
+            }
+        };
+    }
+
+    // Form submit listener (MUST run BEFORE empty-list early return so empty tracks like GIT work!)
+    const form = document.getElementById("admin-flashcard-form");
+    if (form) {
+        form.onsubmit = async (e) => {
+            e.preventDefault();
+            const fcIdInput = document.getElementById("edit-flashcard-id").value;
+            const categoryVal = document.getElementById("admin-fc-category").value.trim();
+            const frontVal = document.getElementById("admin-fc-front").value.trim();
+            const backVal = document.getElementById("admin-fc-back").value.trim();
+            const courseGroup = (state.activeGroup || "infection").toLowerCase();
+
+            if (!categoryVal || !frontVal || !backVal) {
+                showToast("Missing Info", "Please fill out deck name, front text, and back text.", "warning");
+                return;
+            }
+
+            let targetCard = null;
+            if (fcIdInput) {
+                // EDIT
+                const existing = state.flashcards.find(c => c.id === fcIdInput);
+                if (existing) {
+                    existing.category = categoryVal;
+                    existing.deck = categoryVal;
+                    existing.front = frontVal;
+                    existing.back = backVal;
+                    existing.course = courseGroup;
+                    targetCard = existing;
+                }
+            } else {
+                // CREATE
+                const maxOrder = (state.flashcards || []).reduce((m, c) => Math.max(m, Number(c && c.card_order) || 0), 0);
+                const prefix = courseGroup === "infection" ? "fc_inf_" : (courseGroup === "dermatology" ? "fc_derma_" : "fc_git_");
+                const newFC = {
+                    id: prefix + "adm_" + Date.now(),
+                    card_order: maxOrder + 1,
+                    course: courseGroup,
+                    category: categoryVal,
+                    deck: categoryVal,
+                    front: frontVal,
+                    back: backVal,
+                    status: "review",
+                    state: "new",
+                    repetitions: 0,
+                    interval: 0,
+                    easeFactor: 2.5,
+                    nextReviewDate: 0,
+                    lastReviewDate: null,
+                    isOfficial: true
+                };
+                state.flashcards.push(newFC);
+                targetCard = newFC;
+            }
+
+            if (state.currentUser) {
+                state.currentUser.flashcards = state.flashcards;
+            }
+            if (window.HawariFlashcardsCacheEngine) {
+                const officialOnly = (state.flashcards || []).filter(c => c && c.isOfficial !== false);
+                HawariFlashcardsCacheEngine.setCachedCards(courseGroup, officialOnly);
+            }
+
+            saveStateToStorage();
+            resetAdminFlashcardForm();
+            renderAdminFlashcardsTab();
+
+            if (targetCard && targetCard.isOfficial !== false) {
+                const cloudRes = await pushOfficialFlashcardUpsertToCloud(targetCard);
+                if (cloudRes && cloudRes.success) {
+                    if (cloudStatusEl) cloudStatusEl.innerHTML = `<i class="fa-solid fa-cloud-check" style="color:var(--color-success);"></i> Cloud Synced`;
+                    showToast("Saved & Synced", `Flashcard "${categoryVal}" saved locally and synced to cloud!`, "success");
+                } else {
+                    if (cloudStatusEl) cloudStatusEl.innerHTML = `<i class="fa-solid fa-triangle-exclamation" style="color:var(--color-warning);"></i> Saved Locally (Run SQL migration for cloud sync)`;
+                    showToast("Saved Locally", "تم الحفظ محلياً. لتفعيل المزامنة السحابية لجميع الطلاب نفّذ ملف SQL المرفق في Supabase.", "warning");
+                }
+            } else {
+                showToast("Flashcard Saved", `Card saved in deck "${categoryVal}".`, "success");
+            }
+
+            // Refresh flashcards view if open
+            if (state.activeView === "flashcards") {
+                renderFlashcardsView();
+            }
+        };
+    }
+
     listContainer.innerHTML = "";
 
-    let filteredCards = [...state.flashcards].reverse();
+    let filteredCards = [...officialAdminCards].reverse();
 
     if (selectedDeck !== "all") {
         filteredCards = filteredCards.filter(c => (c.deck || c.category || "General") === selectedDeck);
@@ -10749,26 +11211,30 @@ function renderAdminFlashcardsTab() {
 
     Object.keys(grouped).sort().forEach(deckName => {
         const deckCards = grouped[deckName];
+        const safeDeckName = typeof sanitizeHTML === "function" ? sanitizeHTML(deckName) : deckName;
 
         // Deck Section Header
         const header = document.createElement("div");
         header.className = "admin-deck-group-header";
         header.innerHTML = `
-            <span><i class="fa-solid fa-folder-open" style="color:var(--primary-color);margin-right:6px"></i> Deck: <strong>${deckName}</strong></span>
+            <span><i class="fa-solid fa-folder-open" style="color:var(--primary-color);margin-right:6px"></i> Deck: <strong>${safeDeckName}</strong></span>
             <span class="badge" style="background:var(--primary-color-soft);color:var(--primary-color);font-size:0.75rem">${deckCards.length} Card(s)</span>
         `;
         listContainer.appendChild(header);
 
         // Deck Cards
         deckCards.forEach(c => {
+            const safeFront = typeof sanitizeHTML === "function" ? sanitizeHTML(c.front) : c.front;
+            const safeBack = typeof sanitizeHTML === "function" ? sanitizeHTML(c.back) : c.back;
+            const safeBadgeDeck = typeof sanitizeHTML === "function" ? sanitizeHTML(c.deck || c.category) : (c.deck || c.category);
             const item = document.createElement("div");
             item.className = "admin-q-item";
             item.innerHTML = `
                 <div class="admin-q-content">
-                    <h4>Q: ${c.front}</h4>
-                    <p style="font-size:0.85rem;color:var(--text-secondary);margin-top:6px">A: ${c.back}</p>
+                    <h4>Q: ${safeFront}</h4>
+                    <p style="font-size:0.85rem;color:var(--text-secondary);margin-top:6px">A: ${safeBack}</p>
                     <div class="admin-q-meta" style="margin-top:8px;gap:8px;display:flex;flex-wrap:wrap;align-items:center;">
-                        <span class="badge" style="background-color:var(--primary-color-soft);color:var(--primary-color)">📁 ${c.deck || c.category}</span>
+                        <span class="badge" style="background-color:var(--primary-color-soft);color:var(--primary-color)">📁 ${safeBadgeDeck}</span>
                         <span class="badge ${c.status === 'mastered' ? 'badge-success' : 'badge-warning'}">${c.status === 'mastered' ? 'Mastered' : 'Review'}</span>
                         <span style="font-size:0.75rem;color:var(--text-muted);">Interval: <strong>${c.interval || 0}d</strong></span>
                         <span style="font-size:0.75rem;color:var(--text-muted);">EF: <strong>${c.easeFactor || 2.5}</strong></span>
@@ -10787,69 +11253,6 @@ function renderAdminFlashcardsTab() {
             listContainer.appendChild(item);
         });
     });
-
-    // Form submit listener
-    const form = document.getElementById("admin-flashcard-form");
-    form.onsubmit = (e) => {
-        e.preventDefault();
-        const fcIdInput = document.getElementById("edit-flashcard-id").value;
-        const categoryVal = sanitizeHTML(document.getElementById("admin-fc-category").value.trim());
-        const frontVal = sanitizeHTML(document.getElementById("admin-fc-front").value.trim());
-        const backVal = sanitizeHTML(document.getElementById("admin-fc-back").value.trim());
-
-        if (!categoryVal || !frontVal || !backVal) {
-            showToast("Missing Info", "Please fill out deck name, front text, and back text.", "warning");
-            return;
-        }
-
-        if (fcIdInput) {
-            // EDIT
-            const existing = state.flashcards.find(c => c.id === fcIdInput);
-            if (existing) {
-                existing.category = categoryVal;
-                existing.deck = categoryVal;
-                existing.front = frontVal;
-                existing.back = backVal;
-                showToast("Flashcard Updated", `Card updated in deck "${categoryVal}".`, "success");
-            }
-        } else {
-            // CREATE
-            const newFC = {
-                id: "fc_" + Date.now(),
-                category: categoryVal,
-                deck: categoryVal,
-                front: frontVal,
-                back: backVal,
-                status: "review",
-                state: "new",
-                repetitions: 0,
-                interval: 0,
-                easeFactor: 2.5,
-                nextReviewDate: 0,
-                lastReviewDate: null,
-                isOfficial: true
-            };
-            state.flashcards.push(newFC);
-            showToast("Flashcard Created", `New card added to deck "${categoryVal}".`, "success");
-        }
-
-        if (state.currentUser) {
-            state.currentUser.flashcards = state.flashcards;
-        }
-        if (window.HawariFlashcardsCacheEngine) {
-            const officialOnly = (state.flashcards || []).filter(c => c && c.isOfficial);
-            HawariFlashcardsCacheEngine.setCachedCards(state.activeGroup || "infection", officialOnly);
-        }
-
-        saveStateToStorage();
-        resetAdminFlashcardForm();
-        renderAdminFlashcardsTab();
-        
-        // Refresh flashcards view if open
-        if (state.activeView === "flashcards") {
-            renderFlashcardsView();
-        }
-    };
 }
 
 function resetAdminFlashcardForm() {
@@ -10879,19 +11282,26 @@ window.editFlashcardAdmin = function(fcId) {
     }
 };
 
-window.deleteFlashcardAdmin = function(fcId) {
+window.deleteFlashcardAdmin = async function(fcId) {
     if (confirm("Are you sure you want to delete this flashcard?")) {
+        const courseGroup = (state.activeGroup || "infection").toLowerCase();
         state.flashcards = state.flashcards.filter(c => c.id !== fcId);
         if (state.currentUser) {
             state.currentUser.flashcards = state.flashcards;
         }
         if (window.HawariFlashcardsCacheEngine) {
-            const officialOnly = (state.flashcards || []).filter(c => c && c.isOfficial);
-            HawariFlashcardsCacheEngine.setCachedCards(state.activeGroup || "infection", officialOnly);
+            const officialOnly = (state.flashcards || []).filter(c => c && c.isOfficial !== false);
+            HawariFlashcardsCacheEngine.setCachedCards(courseGroup, officialOnly);
         }
         saveStateToStorage();
-        showToast("Flashcard Deleted", "Flashcard was deleted successfully.", "warning");
         renderAdminFlashcardsTab();
+
+        const cloudRes = await pushOfficialFlashcardDeleteToCloud(fcId, courseGroup);
+        if (cloudRes && cloudRes.success) {
+            showToast("Deleted & Synced", "تم حذف البطاقة محلياً ومن السحابة لجميع الطلاب.", "warning");
+        } else {
+            showToast("Deleted Locally", "تم حذف البطاقة محلياً (نفّذ ملف SQL لتفعيل الحذف السحابي).", "warning");
+        }
         
         // Refresh flashcards view if open
         if (state.activeView === "flashcards") {

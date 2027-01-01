@@ -1591,3 +1591,147 @@ body.theme-clay.dark-theme .flashcard-front {
     #flashcards-play-layout { width: 100% !important; max-width: 100% !important; }
     .flashcard-container, #anki-action-buttons-wrapper, .flashcards-navigation { max-width: 100% !important; }
 }
+
+/* ---- 13I. Flashcards Search Bar & Due Today Filter Toolbar ---- */
+.flashcard-filter-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 12px;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    flex-wrap: wrap;
+}
+.flashcard-search-box {
+    position: relative;
+    flex: 1 1 240px;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+}
+.flashcard-search-box .fc-search-icon {
+    position: absolute;
+    left: 13px;
+    color: var(--text-muted);
+    font-size: 0.85rem;
+    pointer-events: none;
+}
+.flashcard-search-box input {
+    width: 100%;
+    padding: 9px 34px 9px 36px;
+    border-radius: 12px;
+    border: 1px solid var(--border-color);
+    background: var(--bg-secondary);
+    color: var(--text-primary);
+    font-size: 0.88rem;
+    outline: none;
+    transition: border-color 0.2s ease, box-shadow 0.2s ease;
+    box-sizing: border-box;
+}
+.flashcard-search-box input:focus {
+    border-color: var(--track-primary, var(--primary-color));
+    box-shadow: 0 0 0 3px var(--track-soft, rgba(37, 99, 235, 0.14));
+}
+.flashcard-search-box input::-webkit-search-cancel-button,
+.flashcard-search-box input::-webkit-search-decoration {
+    -webkit-appearance: none;
+    appearance: none;
+    display: none;
+}
+.fc-search-clear {
+    position: absolute;
+    right: 8px;
+    width: 24px;
+    height: 24px;
+    border: none;
+    border-radius: 50%;
+    background: rgba(148, 163, 184, 0.22);
+    color: var(--text-secondary);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    font-size: 0.75rem;
+}
+.fc-due-toggle-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 4px;
+    border-radius: 12px;
+    background: var(--bg-secondary);
+    border: 1px solid var(--border-color);
+    flex-shrink: 0;
+}
+.fc-due-toggle-btn {
+    border: none;
+    background: transparent;
+    color: var(--text-secondary);
+    font-size: 0.82rem;
+    font-weight: 700;
+    padding: 7px 12px;
+    border-radius: 9px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    white-space: nowrap;
+    transition: background-color 0.2s ease, color 0.2s ease;
+}
+.fc-due-toggle-btn.active {
+    background: var(--track-primary, var(--primary-color));
+    color: #ffffff;
+}
+.fc-due-toggle-btn#btn-fc-filter-due.active {
+    background: linear-gradient(135deg, #ef4444, #f97316);
+    color: #ffffff;
+}
+.fc-due-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 20px;
+    padding: 1px 6px;
+    border-radius: 9999px;
+    font-size: 0.72rem;
+    font-weight: 800;
+    background: rgba(239, 68, 68, 0.14);
+    color: #ef4444;
+}
+.fc-due-toggle-btn.active .fc-due-badge {
+    background: rgba(255, 255, 255, 0.26);
+    color: #ffffff;
+}
+body.theme-clay.dark-theme .flashcard-search-box input {
+    background: #131c2e;
+    border-color: rgba(148, 163, 184, 0.22);
+    color: #f8fafc;
+}
+body.theme-clay.dark-theme .fc-due-toggle-group {
+    background: #131c2e;
+    border-color: rgba(148, 163, 184, 0.22);
+}
+@media (max-width: 768px) {
+    .flashcard-filter-toolbar {
+        flex-direction: column;
+        align-items: stretch;
+        gap: 8px;
+        margin-bottom: 10px;
+    }
+    .flashcard-search-box {
+        flex: 0 0 auto;
+        width: 100%;
+    }
+    .fc-due-toggle-group {
+        width: 100%;
+        display: flex;
+    }
+    .fc-due-toggle-btn {
+        flex: 1;
+        justify-content: center;
+        padding: 7px 8px;
+        font-size: 0.8rem;
+    }
+}

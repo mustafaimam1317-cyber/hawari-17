@@ -9897,8 +9897,17 @@ const HawariFlashcardsCacheEngine = {
 
     getOfficialCardsSync(course = (state.activeGroup || "infection").toLowerCase()) {
         const group = (course || "infection").toLowerCase();
+        const sanitizeForGroup = (arr) => {
+            if (group !== "git" || !Array.isArray(arr)) return arr;
+            const filtered = arr.filter(c => c && !String(c.id || "").startsWith("fc_derma_") && !String(c.id || "").startsWith("fc_inf_") && (!c.course || c.course === "git"));
+            if (filtered.length !== arr.length) {
+                this.setCachedCards(group, filtered);
+            }
+            return filtered;
+        };
         if (this._memoryCache[group] && this._memoryCache[group].length > 0) {
-            return this._memoryCache[group];
+            const cleanMem = sanitizeForGroup(this._memoryCache[group]);
+            if (cleanMem.length > 0) return cleanMem;
         }
         const storageKey = FLASHCARDS_CACHE_KEY_PREFIX + group;
         try {
@@ -9906,8 +9915,11 @@ const HawariFlashcardsCacheEngine = {
             if (cachedRaw) {
                 const parsed = JSON.parse(cachedRaw);
                 if (Array.isArray(parsed) && parsed.length > 0) {
-                    this._memoryCache[group] = parsed;
-                    return parsed;
+                    const cleanParsed = sanitizeForGroup(parsed);
+                    if (cleanParsed.length > 0) {
+                        this._memoryCache[group] = cleanParsed;
+                        return cleanParsed;
+                    }
                 }
             }
         } catch (e) {
@@ -9916,7 +9928,7 @@ const HawariFlashcardsCacheEngine = {
 
         const fallback = (group === "infection")
             ? (window.OFFICIAL_INFECTION_FLASHCARDS || [])
-            : (window.OFFICIAL_DERMA_FLASHCARDS || OFFICIAL_DERMA_FLASHCARDS || []);
+            : (group === "dermatology" ? (window.OFFICIAL_DERMA_FLASHCARDS || OFFICIAL_DERMA_FLASHCARDS || []) : []);
 
         if (fallback && fallback.length > 0) {
             this.setCachedCards(group, fallback);

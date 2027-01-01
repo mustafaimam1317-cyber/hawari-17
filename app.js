@@ -10257,7 +10257,7 @@ function renderFlashcardsView() {
             const c349Seed = Array.isArray(official500) ? official500.find(c => c && c.id === "fc_inf_349") : null;
             const seedIsLatest = Array.isArray(official500) && official500.some(c => c && c.id === "fc_inf_549") && (!c349Seed || String(c349Seed.back).includes("HDCV"));
             if (!seedIsLatest) {
-                const fcContainer = document.getElementById("flashcards-study-container") || document.getElementById("fc-card-front");
+                const fcContainer = document.getElementById("card-front-text") || document.getElementById("flashcards-study-container") || document.getElementById("fc-card-front");
                 if (fcContainer && (!state.flashcards || state.flashcards.length === 0)) {
                     fcContainer.innerText = "Loading 549 official flashcards...";
                 }
@@ -10265,7 +10265,7 @@ function renderFlashcardsView() {
                     if (Array.isArray(loaded) && loaded.length > 0 && state.activeView === "flashcards") {
                         renderFlashcardsView();
                     }
-                });
+                }).catch(() => {});
                 if (!official500 || official500.length === 0) return;
             }
             

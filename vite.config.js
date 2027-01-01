@@ -5,6 +5,8 @@ export default defineConfig({
   build: {
     // 1. Disable Source Maps to prevent original source code inspection in DevTools
     sourcemap: false,
+    // Keep classic @media (max-width: ...) syntax for older mobile WebKit/WebView browsers
+    cssTarget: ['chrome87', 'safari14', 'firefox78'],
 
     // 2. Advanced Terser minification & identifier mangling
     minify: 'terser',

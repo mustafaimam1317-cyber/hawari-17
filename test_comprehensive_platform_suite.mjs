@@ -344,12 +344,12 @@ async function runSuite() {
 
 
     // ------------------------------------------------------------------------
-    // MODULE 12: SERVICE WORKER CACHE v3.4 & ASSET INVALIDATION
+    // MODULE 12: SERVICE WORKER CACHE & ASSET INVALIDATION
     // ------------------------------------------------------------------------
-    console.log('\n--- MODULE 12: Service Worker Cache v3.4 ---');
+    console.log('\n--- MODULE 12: Service Worker Cache Versioning ---');
 
-    test('Service Worker cache version bumped to hawari-cache-v3.4',
-        swCode.includes("const CACHE_NAME = 'hawari-cache-v3.4';"));
+    test('Service Worker cache version bumped to hawari-cache-v3.4+',
+        /const CACHE_NAME = 'hawari-cache-v(3\.[4-9]|[4-9]\.\d+)';/.test(swCode));
 
     test('Service Worker cleans old caches on activate and claims clients',
         swCode.includes('caches.delete') &&

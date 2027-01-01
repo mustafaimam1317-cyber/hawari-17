@@ -2,7 +2,7 @@
   "name": "hawari-infection",
   "version": "1.0.0",
   "type": "module",
-  "description": "Premium UWorld Quiz System for Hawari Infection",
+  "description": "Hawari Course Platform — Clinical Medical Quiz & Flashcard System",
   "main": "index.html",
   "scripts": {
     "dev": "vite",

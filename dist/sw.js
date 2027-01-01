@@ -1,4 +1,4 @@
-const CACHE_NAME = 'hawari-cache-v4.1';
+const CACHE_NAME = 'hawari-cache-v4.2';
 const ASSETS = [
   '/',
   '/index.html',
@@ -7,7 +7,12 @@ const ASSETS = [
   '/css/all.min.css',
   '/vendor/chartjs/chart.min.js',
   '/vendor/pdfjs/pdf.min.js',
-  '/vendor/pdfjs/pdf.worker.min.js'
+  '/vendor/pdfjs/pdf.worker.min.js',
+  '/assets/icons/infection.jpg',
+  '/assets/icons/dermatology.jpg',
+  '/assets/icons/git.jpg',
+  '/assets/icons/videos.jpg',
+  '/assets/og-preview.jpg'
 ];
 
 // Install Event: cache static assets

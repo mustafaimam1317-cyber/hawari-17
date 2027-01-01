@@ -8,3 +8,12 @@
 
 /assets/*
   Cache-Control: public, max-age=2592000, immutable
+
+/vendor/*
+  Cache-Control: public, max-age=2592000, immutable
+
+/css/*
+  Cache-Control: public, max-age=2592000, immutable
+
+/webfonts/*
+  Cache-Control: public, max-age=2592000, immutable

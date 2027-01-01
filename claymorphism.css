@@ -90,57 +90,51 @@ body.theme-clay {
     --shadow-inset: var(--clay-shadow-inset);
 }
 
-/* ---------------- THEME VARIABLES (DARK) ---------------- */
+/* ---------------- THEME VARIABLES (DARK - CRISP NEUTRAL SLATE) ---------------- */
 body.theme-clay.dark-theme {
-    --clay-bg: #0b1320;
-    --clay-card-bg: #142034;
-    --clay-sidebar-bg: #0f1a2c;
-    --clay-header-bg: rgba(15, 26, 44, 0.96);
+    --clay-bg: #0b1220;
+    --clay-card-bg: #131c2e;
+    --clay-sidebar-bg: #0f172a;
+    --clay-header-bg: rgba(15, 23, 42, 0.94);
     
-    --clay-primary: #a855f7;
-    --clay-primary-hover: #c084fc;
-    --clay-primary-light: rgba(168, 85, 247, 0.18);
+    --clay-primary: var(--track-primary, #6366f1);
+    --clay-primary-hover: var(--track-hover, #818cf8);
+    --clay-primary-light: var(--track-soft, rgba(99, 102, 241, 0.18));
     
-    --clay-text-title: #fdf4ff;
-    --clay-text-body: #f5d0fe;
-    --clay-text-muted: #c084fc;
+    --clay-text-title: #f8fafc;
+    --clay-text-body: #cbd5e1;
+    --clay-text-muted: #94a3b8;
     
     --clay-shadow-card: 
-        10px 14px 26px rgba(0, 0, 0, 0.48),
-        -4px -4px 14px rgba(32, 51, 79, 0.55),
-        inset 3px 3px 6px rgba(255, 255, 255, 0.08),
-        inset -3px -3px 6px rgba(0, 0, 0, 0.45);
+        10px 14px 26px rgba(0, 0, 0, 0.45),
+        -4px -4px 14px rgba(30, 41, 59, 0.45),
+        inset 1px 1px 0 rgba(255, 255, 255, 0.06);
 
     --clay-shadow-card-hover: 
-        14px 20px 32px rgba(0, 0, 0, 0.58),
-        -6px -6px 18px rgba(32, 51, 79, 0.65),
-        inset 3px 3px 6px rgba(255, 255, 255, 0.12),
-        inset -3px -3px 6px rgba(0, 0, 0, 0.45);
+        14px 20px 32px rgba(0, 0, 0, 0.55),
+        -4px -4px 16px rgba(30, 41, 59, 0.55),
+        inset 1px 1px 0 rgba(255, 255, 255, 0.1);
 
     --clay-shadow-btn: 
-        6px 8px 18px rgba(0, 0, 0, 0.45),
-        -2px -2px 8px rgba(35, 55, 85, 0.5),
-        inset 2px 2px 4px rgba(255, 255, 255, 0.25),
-        inset -2px -2px 5px rgba(0, 0, 0, 0.4);
+        0 8px 20px rgba(0, 0, 0, 0.4),
+        inset 1px 1px 0 rgba(255, 255, 255, 0.18);
 
     --clay-shadow-btn-pressed: 
-        inset 4px 4px 8px rgba(0, 0, 0, 0.55),
-        inset -3px -3px 6px rgba(255, 255, 255, 0.1);
+        inset 3px 3px 7px rgba(0, 0, 0, 0.55),
+        inset -2px -2px 5px rgba(255, 255, 255, 0.06);
 
     --clay-shadow-pill: 
-        4px 6px 14px rgba(0, 0, 0, 0.35),
-        -2px -2px 8px rgba(30, 48, 75, 0.5),
-        inset 2px 2px 3px rgba(255, 255, 255, 0.08),
-        inset -2px -2px 4px rgba(0, 0, 0, 0.35);
+        0 4px 12px rgba(0, 0, 0, 0.35),
+        inset 1px 1px 0 rgba(255, 255, 255, 0.06);
 
     --clay-shadow-inset: 
-        inset 4px 4px 8px rgba(0, 0, 0, 0.45),
-        inset -3px -3px 6px rgba(35, 55, 85, 0.4);
+        inset 3px 3px 7px rgba(0, 0, 0, 0.45),
+        inset -2px -2px 5px rgba(30, 41, 59, 0.35);
 
     --bg-primary: var(--clay-bg);
     --bg-secondary: var(--clay-card-bg);
     --bg-sidebar: var(--clay-sidebar-bg);
-    --border-color: transparent;
+    --border-color: rgba(148, 163, 184, 0.14);
 }
 
 /* ---------------- 1. CORE LAYOUT & SIDEBAR ---------------- */
@@ -301,6 +295,82 @@ body.theme-clay .btn-accent {
     color: #ffffff !important;
 }
 
+/* ---------------- GIT TRACK EMERALD / TEAL CLAY THEME OVERRIDES ---------------- */
+body.theme-clay #card-select-git .course-icon-wrapper {
+    background: linear-gradient(135deg, #d1fae5, #ccfbf1) !important;
+    color: #059669 !important;
+    box-shadow: 0 8px 20px rgba(5, 150, 105, 0.22), inset 2px 2px 5px rgba(255, 255, 255, 0.85) !important;
+}
+body.theme-clay #card-select-git .btn-primary {
+    background: linear-gradient(135deg, #059669, #0d9488) !important;
+    color: #ffffff !important;
+    box-shadow: 0 8px 20px rgba(5, 150, 105, 0.3) !important;
+}
+body.theme-clay #card-select-git:hover {
+    border-color: rgba(16, 185, 129, 0.45) !important;
+}
+
+body.theme-clay.group-git {
+    --clay-primary: #059669;
+    --clay-primary-hover: #047857;
+    --clay-primary-light: rgba(16, 185, 129, 0.14);
+    --primary-color: #059669;
+    --primary-color-hover: #047857;
+    --primary-color-soft: rgba(5, 150, 105, 0.1);
+}
+body.theme-clay.dark-theme.group-git {
+    --clay-primary: #10b981;
+    --clay-primary-hover: #34d399;
+    --clay-primary-light: rgba(16, 185, 129, 0.2);
+    --primary-color: #10b981;
+    --primary-color-hover: #34d399;
+    --primary-color-soft: rgba(16, 185, 129, 0.18);
+}
+body.theme-clay.group-git .btn-primary {
+    background: linear-gradient(135deg, #059669, #0d9488) !important;
+    color: #ffffff !important;
+}
+body.theme-clay.group-git .btn-primary:hover {
+    background: linear-gradient(135deg, #047857, #0f766e) !important;
+}
+body.theme-clay.group-git .btn-secondary {
+    background: #d1fae5 !important;
+    color: #065f46 !important;
+}
+body.theme-clay.dark-theme.group-git .btn-secondary {
+    background: rgba(16, 185, 129, 0.18) !important;
+    color: #6ee7b7 !important;
+}
+body.theme-clay.group-git #landing-page .landing-logo {
+    background: transparent !important;
+    border: none !important;
+    box-shadow: none !important;
+}
+body.theme-clay.group-git #btn-landing-switch-course {
+    background: #d1fae5 !important;
+    color: #065f46 !important;
+    border-color: rgba(16, 185, 129, 0.35) !important;
+}
+body.theme-clay.dark-theme.group-git #btn-landing-switch-course {
+    background: rgba(16, 185, 129, 0.18) !important;
+    color: #6ee7b7 !important;
+}
+body.theme-clay.group-git .landing-logo i,
+body.theme-clay.group-git .auth-card .brand-logo-icon,
+body.theme-clay.group-git #landing-page .feature-card i,
+body.theme-clay.group-git #landing-page .landing-tagline,
+body.theme-clay.group-git .nav-item.active {
+    color: var(--primary-color) !important;
+}
+body.theme-clay.group-git .auth-card,
+body.theme-clay.group-git .course-icon-wrapper {
+    border-color: rgba(16, 185, 129, 0.35) !important;
+}
+body.theme-clay.group-git input:focus {
+    border-color: #10b981 !important;
+    box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.18) !important;
+}
+
 /* ---------------- 5. DASHBOARD STATS & CARDS ---------------- */
 body.theme-clay .stat-card,
 body.theme-clay .quick-action-card,
@@ -412,16 +482,16 @@ body.theme-clay .choice-btn:hover {
 /* Light Clay Selected during exam (Full Box Transformation) */
 body.theme-clay .choice-btn.selected,
 body.theme-clay .choice-btn.active {
-    background: linear-gradient(135deg, rgba(155, 113, 178, 0.18), rgba(183, 142, 206, 0.15)) !important;
-    border-color: #9B71B2 !important;
-    color: #3A1C36 !important;
-    box-shadow: 0 4px 14px rgba(155, 113, 178, 0.22) !important;
+    background: var(--track-soft, rgba(155, 113, 178, 0.14)) !important;
+    border-color: var(--track-primary, #9B71B2) !important;
+    color: var(--clay-text-title, #3A1C36) !important;
+    box-shadow: 0 4px 14px var(--track-glow, rgba(155, 113, 178, 0.22)) !important;
 }
 
 body.theme-clay .choice-btn.selected .choice-letter {
-    background: #9B71B2 !important;
+    background: var(--track-primary, #9B71B2) !important;
     color: #ffffff !important;
-    border-color: #9B71B2 !important;
+    border-color: var(--track-primary, #9B71B2) !important;
 }
 
 /* Light Clay Correct Choice (Full Box Transformation) */
@@ -501,17 +571,17 @@ body.theme-clay.dark-theme .choice-btn:hover {
 /* Dark Clay Selected during exam (Full Box Neon Glow) */
 body.theme-clay.dark-theme .choice-btn.selected,
 body.theme-clay.dark-theme .choice-btn.active {
-    background: linear-gradient(135deg, rgba(168, 85, 247, 0.25), rgba(99, 102, 241, 0.2)) !important;
-    border-color: #a855f7 !important;
+    background: var(--track-soft, rgba(99, 102, 241, 0.22)) !important;
+    border-color: var(--track-primary, #818cf8) !important;
     color: #ffffff !important;
-    box-shadow: 0 4px 20px rgba(168, 85, 247, 0.35), inset 0 0 10px rgba(168, 85, 247, 0.15) !important;
+    box-shadow: 0 4px 20px var(--track-glow, rgba(99, 102, 241, 0.35)), inset 0 0 10px var(--track-soft, rgba(99, 102, 241, 0.15)) !important;
 }
 
 body.theme-clay.dark-theme .choice-btn.selected .choice-letter {
-    background: #a855f7 !important;
+    background: var(--track-primary, #818cf8) !important;
     color: #ffffff !important;
-    border-color: #a855f7 !important;
-    box-shadow: 0 0 10px rgba(168, 85, 247, 0.6) !important;
+    border-color: var(--track-primary, #818cf8) !important;
+    box-shadow: 0 0 10px var(--track-glow, rgba(99, 102, 241, 0.6)) !important;
 }
 
 /* Dark Clay Correct Choice (Full Box Vivid Emerald) */
@@ -703,9 +773,9 @@ body.theme-clay .admin-tab-btn {
 }
 
 body.theme-clay .admin-tab-btn.active {
-    background: var(--clay-primary) !important;
+    background: var(--track-primary, var(--clay-primary)) !important;
     color: #ffffff !important;
-    box-shadow: var(--clay-shadow-btn) !important;
+    box-shadow: 0 6px 14px var(--track-glow, rgba(99, 102, 241, 0.25)) !important;
 }
 
 /* ---------------- 11. LIVE CLAY THEME SWITCH BUTTON ---------------- */
@@ -756,4 +826,668 @@ html {
     text-rendering: optimizeLegibility;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+}
+
+/* ============================================================================
+   13. HAWARI PRO DESIGN SYSTEM — TOKENS, 3D TRACK IDENTITY, STICKY QUIZ BAR,
+       POLISHED SIDEBAR, SKELETON LOADERS & MOBILE RESPONSIVENESS
+   ============================================================================ */
+
+/* ---- 13A. Unified Track Design Tokens (Light + Dark) ---- */
+body.group-infection {
+    --track-primary: #2563eb;
+    --track-hover: #1d4ed8;
+    --track-soft: rgba(37, 99, 235, 0.10);
+    --track-border: rgba(37, 99, 235, 0.28);
+    --track-glow: rgba(37, 99, 235, 0.22);
+    --track-gradient: linear-gradient(135deg, #2563eb 0%, #0284c7 100%);
+    --track-heading-grad: linear-gradient(135deg, #0f172a 0%, #2563eb 100%);
+    --clay-primary: #2563eb;
+    --clay-primary-hover: #1d4ed8;
+    --clay-primary-light: rgba(37, 99, 235, 0.12);
+    --primary-color: #2563eb;
+    --primary-color-hover: #1d4ed8;
+    --primary-color-soft: rgba(37, 99, 235, 0.10);
+}
+body.dark-theme.group-infection {
+    --track-primary: #3b82f6;
+    --track-hover: #60a5fa;
+    --track-soft: rgba(59, 130, 246, 0.16);
+    --track-border: rgba(96, 165, 250, 0.35);
+    --track-glow: rgba(59, 130, 246, 0.28);
+    --track-heading-grad: linear-gradient(135deg, #f8fafc 0%, #60a5fa 100%);
+}
+
+body.group-dermatology {
+    --track-primary: #e11d48;
+    --track-hover: #be123c;
+    --track-soft: rgba(225, 29, 72, 0.10);
+    --track-border: rgba(225, 29, 72, 0.28);
+    --track-glow: rgba(225, 29, 72, 0.22);
+    --track-gradient: linear-gradient(135deg, #e11d48 0%, #ec4899 100%);
+    --track-heading-grad: linear-gradient(135deg, #4c0519 0%, #e11d48 100%);
+    --clay-primary: #e11d48;
+    --clay-primary-hover: #be123c;
+    --clay-primary-light: rgba(225, 29, 72, 0.12);
+    --primary-color: #e11d48;
+    --primary-color-hover: #be123c;
+    --primary-color-soft: rgba(225, 29, 72, 0.10);
+}
+body.dark-theme.group-dermatology {
+    --track-primary: #fb7185;
+    --track-hover: #fda4af;
+    --track-soft: rgba(251, 113, 133, 0.16);
+    --track-border: rgba(251, 113, 133, 0.35);
+    --track-glow: rgba(251, 113, 133, 0.26);
+    --track-heading-grad: linear-gradient(135deg, #fff1f2 0%, #fb7185 100%);
+}
+
+body.group-git {
+    --track-primary: #059669;
+    --track-hover: #047857;
+    --track-soft: rgba(5, 150, 105, 0.10);
+    --track-border: rgba(16, 185, 129, 0.30);
+    --track-glow: rgba(5, 150, 105, 0.24);
+    --track-gradient: linear-gradient(135deg, #059669 0%, #0d9488 100%);
+    --track-heading-grad: linear-gradient(135deg, #064e3b 0%, #059669 100%);
+}
+body.dark-theme.group-git {
+    --track-primary: #10b981;
+    --track-hover: #34d399;
+    --track-soft: rgba(16, 185, 129, 0.16);
+    --track-border: rgba(52, 211, 153, 0.35);
+    --track-glow: rgba(16, 185, 129, 0.28);
+    --track-heading-grad: linear-gradient(135deg, #ecfdf5 0%, #34d399 100%);
+}
+
+/* Harmonized landing headline across all tracks (fixes navy title on GIT) */
+body.group-infection #landing-page .landing-hero h1,
+body.group-dermatology #landing-page .landing-hero h1,
+body.group-git #landing-page .landing-hero h1 {
+    background: var(--track-heading-grad) !important;
+    -webkit-background-clip: text !important;
+    -webkit-text-fill-color: transparent !important;
+    background-clip: text !important;
+}
+
+/* Active track nav highlight & primary CTA buttons use track token instead of hardcoded purple */
+body.theme-clay.group-infection .btn-primary,
+body.theme-clay.group-dermatology .btn-primary,
+body.theme-clay.group-git .btn-primary {
+    background: var(--track-gradient) !important;
+    color: #ffffff !important;
+    border: none !important;
+    box-shadow: 0 8px 18px -4px var(--track-glow) !important;
+}
+body.theme-clay.group-infection .btn-primary:hover,
+body.theme-clay.group-dermatology .btn-primary:hover,
+body.theme-clay.group-git .btn-primary:hover {
+    filter: brightness(1.06);
+}
+body.theme-clay.group-infection .auth-card .brand-logo-icon,
+body.theme-clay.group-dermatology .auth-card .brand-logo-icon,
+body.theme-clay.group-git .auth-card .brand-logo-icon,
+body.theme-clay.group-infection #landing-page .landing-logo i,
+body.theme-clay.group-dermatology #landing-page .landing-logo i,
+body.theme-clay.group-git #landing-page .landing-logo i,
+body.theme-clay.group-infection #landing-page .landing-tagline,
+body.theme-clay.group-dermatology #landing-page .landing-tagline,
+body.theme-clay.group-git #landing-page .landing-tagline,
+body.theme-clay.group-infection #landing-page .feature-card i,
+body.theme-clay.group-dermatology #landing-page .feature-card i,
+body.theme-clay.group-git #landing-page .feature-card i {
+    color: var(--track-primary) !important;
+}
+body.theme-clay.group-infection .nav-item.active,
+body.theme-clay.group-dermatology .nav-item.active,
+body.theme-clay.group-git .nav-item.active {
+    background: var(--track-gradient) !important;
+    color: #ffffff !important;
+    box-shadow: 0 8px 18px var(--track-glow) !important;
+}
+body.theme-clay.group-infection .nav-item.active i,
+body.theme-clay.group-dermatology .nav-item.active i,
+body.theme-clay.group-git .nav-item.active i {
+    color: #ffffff !important;
+}
+
+/* ---- 13B. Distinct 3D Course Selector Cards ---- */
+.selector-about-card {
+    width: 100%;
+    max-width: 960px;
+}
+.selector-cards-container {
+    width: 100%;
+    max-width: 960px;
+}
+.selector-cards-container .course-card {
+    position: relative;
+    border-radius: 24px;
+    padding: 34px 28px;
+    text-align: center;
+    cursor: pointer;
+    overflow: hidden;
+    border: 1.5px solid var(--card-accent-border, rgba(148, 163, 184, 0.22)) !important;
+    transition: transform 0.28s cubic-bezier(0.34, 1.56, 0.64, 1),
+                box-shadow 0.28s ease,
+                border-color 0.25s ease !important;
+}
+.selector-cards-container .course-card::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: 24px;
+    right: 24px;
+    width: auto !important;
+    height: 4px;
+    border-radius: 0 0 6px 6px;
+    background: var(--card-accent-grad, transparent);
+    opacity: 0.92;
+}
+.selector-cards-container .course-card:hover {
+    transform: translateY(-6px);
+    border-color: var(--card-accent, var(--primary-color)) !important;
+    box-shadow: 0 20px 38px -12px var(--card-accent-glow, rgba(15, 23, 42, 0.16)) !important;
+}
+
+#card-select-infection {
+    --card-accent: #2563eb;
+    --card-accent-border: rgba(37, 99, 235, 0.20);
+    --card-accent-glow: rgba(37, 99, 235, 0.28);
+    --card-accent-grad: linear-gradient(135deg, #2563eb 0%, #0ea5e9 100%);
+}
+#card-select-dermatology {
+    --card-accent: #e11d48;
+    --card-accent-border: rgba(225, 29, 72, 0.20);
+    --card-accent-glow: rgba(225, 29, 72, 0.26);
+    --card-accent-grad: linear-gradient(135deg, #e11d48 0%, #f472b6 100%);
+}
+#card-select-git {
+    --card-accent: #059669;
+    --card-accent-border: rgba(5, 150, 105, 0.22);
+    --card-accent-glow: rgba(5, 150, 105, 0.28);
+    --card-accent-grad: linear-gradient(135deg, #059669 0%, #0d9488 100%);
+}
+#card-select-videos {
+    --card-accent: #6366f1;
+    --card-accent-border: rgba(99, 102, 241, 0.22);
+    --card-accent-glow: rgba(99, 102, 241, 0.28);
+    --card-accent-grad: linear-gradient(135deg, #6366f1 0%, #8b5cf6 100%);
+}
+
+.selector-cards-container .course-card .btn-primary {
+    background: var(--card-accent-grad) !important;
+    border: none !important;
+    color: #ffffff !important;
+    box-shadow: 0 8px 18px -4px var(--card-accent-glow) !important;
+    font-weight: 700;
+    width: 100%;
+    max-width: 280px;
+    margin-left: auto;
+    margin-right: auto;
+}
+.selector-cards-container .course-card .btn-primary:hover {
+    filter: brightness(1.06);
+    transform: translateY(-1px);
+}
+
+.course-icon-wrapper.course-icon-3d {
+    width: 96px !important;
+    height: 96px !important;
+    padding: 0 !important;
+    margin: 0 auto 20px !important;
+    border-radius: 26px !important;
+    overflow: hidden !important;
+    border: 2px solid var(--card-accent-border, rgba(148, 163, 184, 0.2)) !important;
+    box-shadow: 0 12px 24px -8px var(--card-accent-glow, rgba(15, 23, 42, 0.16)) !important;
+    background: transparent !important;
+    transition: transform 0.3s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+.course-card:hover .course-icon-wrapper.course-icon-3d {
+    transform: scale(1.08) rotate(-2deg);
+}
+.course-3d-icon {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+}
+
+/* Readable body text contrast on selector & auth helper notes */
+.selector-about-card p,
+.course-card p {
+    color: #475569;
+    line-height: 1.62;
+}
+body.dark-theme .selector-about-card p,
+body.dark-theme .course-card p {
+    color: #cbd5e1;
+}
+#course-selector-page .btn-landing-footer-link {
+    color: #475569 !important;
+    transition: color 0.2s ease;
+}
+#course-selector-page .btn-landing-footer-link:hover {
+    color: #0f172a !important;
+}
+#course-selector-page .landing-footer-sep {
+    color: rgba(71, 85, 105, 0.35) !important;
+}
+body.dark-theme #course-selector-page .btn-landing-footer-link {
+    color: #cbd5e1 !important;
+}
+body.dark-theme #course-selector-page .btn-landing-footer-link:hover {
+    color: #ffffff !important;
+}
+body.dark-theme #course-selector-page .landing-footer-sep {
+    color: rgba(203, 213, 225, 0.3) !important;
+}
+
+/* ---- 13C. Polished Sidebar Brand, Avatar & Utility Row ---- */
+.sidebar-brand-inner {
+    display: flex;
+    align-items: center;
+    gap: 11px;
+    flex-grow: 1;
+    min-width: 0;
+}
+.sidebar-logo-img {
+    width: 38px;
+    height: 38px;
+    border-radius: 12px;
+    object-fit: cover;
+    display: block;
+    flex-shrink: 0;
+    border: 1.5px solid var(--track-border, var(--border-color));
+    box-shadow: 0 4px 12px var(--track-glow, rgba(15, 23, 42, 0.12));
+}
+.sidebar-brand .brand-text h1 {
+    font-size: 1.02rem;
+    line-height: 1.18;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.user-avatar-badge {
+    width: 38px !important;
+    height: 38px !important;
+    border-radius: 12px !important;
+    background: var(--track-gradient, linear-gradient(135deg, #6366f1, #8b5cf6)) !important;
+    color: #ffffff !important;
+    font-weight: 800;
+    font-size: 0.96rem;
+    border: none !important;
+    flex-shrink: 0;
+    box-shadow: 0 4px 10px var(--track-glow, rgba(99, 102, 241, 0.24));
+}
+.sidebar-footer .user-info {
+    min-width: 0;
+}
+.sidebar-footer .user-info h4 {
+    max-width: 145px;
+    color: var(--clay-text-title, var(--text-primary));
+}
+.sidebar-utility-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+.sidebar-utility-row .theme-toggle-container {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 6px 9px;
+    border-radius: 9999px;
+    flex-shrink: 0;
+    background: var(--clay-bg, var(--bg-primary));
+    border: 1px solid var(--border-color);
+}
+.sidebar-utility-row .theme-ico-sun,
+.sidebar-utility-row .theme-ico-moon {
+    font-size: 0.78rem;
+    color: var(--clay-text-muted, var(--text-secondary));
+}
+body.light-theme .theme-ico-sun { color: #d97706; }
+body.dark-theme .theme-ico-moon { color: #818cf8; }
+
+.sidebar-style-pill,
+#btn-clay-theme-toggle.sidebar-style-pill {
+    flex: 1;
+    min-width: 0;
+    justify-content: center;
+    padding: 7px 10px !important;
+    font-size: 0.75rem !important;
+    font-weight: 700 !important;
+    border-radius: 9999px !important;
+    border: 1px solid var(--track-border, var(--border-color)) !important;
+    background: var(--track-soft, var(--clay-primary-light)) !important;
+    color: var(--track-primary, var(--clay-primary)) !important;
+    box-shadow: none !important;
+    white-space: nowrap;
+}
+#btn-clay-theme-toggle.sidebar-style-pill:hover {
+    background: var(--track-primary, var(--clay-primary)) !important;
+    color: #ffffff !important;
+    transform: translateY(-1px);
+}
+
+/* ---- 13D. Sticky Frosted-Glass Action Bar (Create Practice Test) ---- */
+.generate-actions-bar {
+    position: sticky;
+    bottom: 14px;
+    z-index: 30;
+    margin-top: 20px;
+    padding: 14px 20px;
+    border-radius: 18px;
+    background: rgba(255, 255, 255, 0.88);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    border: 1.5px solid var(--track-border, var(--border-color));
+    box-shadow: 0 14px 34px -10px rgba(15, 23, 42, 0.22);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+}
+body.dark-theme .generate-actions-bar {
+    background: rgba(19, 28, 46, 0.90);
+    border-color: var(--track-border, rgba(148, 163, 184, 0.22));
+    box-shadow: 0 16px 38px -10px rgba(0, 0, 0, 0.55);
+}
+.generate-actions-bar .selected-qs-indicator {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 0.92rem;
+    font-weight: 600;
+}
+#matching-qs-count {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 34px;
+    padding: 2px 10px;
+    border-radius: 9999px;
+    background: var(--track-soft, var(--primary-color-soft));
+    color: var(--track-primary, var(--primary-color));
+    font-weight: 800;
+}
+.generate-actions-bar #btn-start-test {
+    background: var(--track-gradient, linear-gradient(135deg, var(--primary-color), var(--primary-color-hover))) !important;
+    border: none !important;
+    box-shadow: 0 8px 20px -4px var(--track-glow, rgba(37, 99, 235, 0.35)) !important;
+    color: #ffffff !important;
+    white-space: nowrap;
+}
+
+/* ---- 13E. GPU-Accelerated Skeleton Shimmer Loaders ---- */
+@keyframes hawariShimmer {
+    0% { background-position: -200% 0; }
+    100% { background-position: 200% 0; }
+}
+.hawari-skeleton {
+    border-radius: 10px;
+    background: linear-gradient(90deg, rgba(148, 163, 184, 0.14) 25%, rgba(148, 163, 184, 0.26) 50%, rgba(148, 163, 184, 0.14) 75%);
+    background-size: 200% 100%;
+    animation: hawariShimmer 1.35s ease-in-out infinite;
+}
+body.dark-theme .hawari-skeleton {
+    background: linear-gradient(90deg, rgba(51, 65, 85, 0.45) 25%, rgba(71, 85, 105, 0.65) 50%, rgba(51, 65, 85, 0.45) 75%);
+    background-size: 200% 100%;
+}
+.hawari-skeleton-line { height: 14px; width: 100%; margin-bottom: 10px; }
+.hawari-skeleton-line.short { width: 52%; }
+.hawari-skeleton-line.title { height: 22px; width: 68%; margin-bottom: 14px; }
+.hawari-skeleton-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 16px;
+}
+.hawari-skeleton-card {
+    padding: 20px;
+    border-radius: 18px;
+    border: 1px solid var(--border-color);
+    background: var(--clay-card-bg, var(--bg-secondary));
+}
+
+/* ---- 13F. Responsive Mobile Rules (Claymorphism Layer + Flashcards) ---- */
+@media (max-width: 768px) {
+    .selector-cards-container .course-card {
+        padding: 26px 20px;
+        border-radius: 20px;
+    }
+    .course-icon-wrapper.course-icon-3d {
+        width: 82px !important;
+        height: 82px !important;
+        border-radius: 22px !important;
+        margin-bottom: 16px !important;
+    }
+    .generate-actions-bar {
+        bottom: 10px;
+        padding: 12px 14px;
+        border-radius: 16px;
+        flex-wrap: wrap;
+    }
+    .generate-actions-bar .selected-qs-indicator {
+        font-size: 0.84rem;
+        width: 100%;
+        justify-content: space-between;
+    }
+    .generate-actions-bar #btn-start-test {
+        width: 100%;
+        justify-content: center;
+    }
+    .sidebar-utility-row {
+        flex-wrap: nowrap;
+        gap: 6px;
+    }
+
+    /* Flashcards — comfortable mobile typography & readable bullets */
+    .flashcard-container {
+        height: clamp(320px, 56dvh, 420px) !important;
+    }
+    .flashcard-face {
+        padding: 18px 16px !important;
+        border-radius: 18px !important;
+        justify-content: flex-start !important;
+        gap: 10px;
+    }
+    .flashcard-face .card-text {
+        font-size: 1rem !important;
+        line-height: 1.55 !important;
+        font-weight: 500 !important;
+        margin: 6px 0 !important;
+        width: 100%;
+        overflow-y: auto;
+        word-break: break-word;
+        overflow-wrap: anywhere;
+    }
+    #card-front-text {
+        font-size: 1.04rem !important;
+        font-weight: 600 !important;
+        line-height: 1.5 !important;
+        align-items: center !important;
+        text-align: center !important;
+    }
+    #card-back-text {
+        font-size: 0.92rem !important;
+        font-weight: 500 !important;
+        line-height: 1.62 !important;
+        text-align: left !important;
+        align-items: flex-start !important;
+        justify-content: flex-start !important;
+        white-space: pre-line;
+    }
+    .flashcard-face .card-category {
+        font-size: 0.68rem !important;
+        letter-spacing: 0.8px !important;
+        padding: 3px 9px !important;
+    }
+    .flashcard-face .card-hint {
+        font-size: 0.72rem !important;
+        margin-top: auto;
+        text-align: center;
+    }
+    #flashcards-view .page-header > div:last-child {
+        width: 100%;
+        flex-wrap: wrap;
+        gap: 8px !important;
+    }
+    #flashcards-view .admin-tabs-bar {
+        width: 100%;
+        display: flex !important;
+    }
+    #flashcards-view .admin-tabs-bar .admin-tab-btn {
+        flex: 1;
+        justify-content: center;
+        padding: 8px 10px !important;
+        font-size: 0.8rem !important;
+    }
+}
+
+@media (max-width: 480px) {
+    .course-icon-wrapper.course-icon-3d {
+        width: 72px !important;
+        height: 72px !important;
+        border-radius: 20px !important;
+    }
+    body.theme-clay .stat-card,
+    body.theme-clay .form-card {
+        border-radius: 16px !important;
+    }
+    .flashcard-container {
+        height: clamp(310px, 58dvh, 410px) !important;
+    }
+    .flashcard-face {
+        padding: 15px 14px !important;
+    }
+    #card-front-text {
+        font-size: 0.96rem !important;
+        line-height: 1.48 !important;
+    }
+    #card-back-text {
+        font-size: 0.86rem !important;
+        line-height: 1.56 !important;
+    }
+    .landing-cta-buttons .btn {
+        width: 100%;
+        justify-content: center;
+    }
+}
+
+/* ---- 13G. Track-Colored Flashcard Back Face (Replaces Hardcoded Purple) ---- */
+body.theme-clay.group-infection .flashcard-back,
+body.theme-clay.dark-theme.group-infection .flashcard-back {
+    background: linear-gradient(145deg, #0f2557, #1d4ed8) !important;
+    border-color: #3b82f6 !important;
+    color: #f8fafc !important;
+}
+body.theme-clay.group-dermatology .flashcard-back,
+body.theme-clay.dark-theme.group-dermatology .flashcard-back {
+    background: linear-gradient(145deg, #4c0519, #be123c) !important;
+    border-color: #fb7185 !important;
+    color: #fff1f2 !important;
+}
+body.theme-clay.group-git .flashcard-back,
+body.theme-clay.dark-theme.group-git .flashcard-back {
+    background: linear-gradient(145deg, #064e3b, #047857) !important;
+    border-color: #10b981 !important;
+    color: #ecfdf5 !important;
+}
+body.theme-clay.group-infection .flashcard-back .card-category,
+body.theme-clay.group-dermatology .flashcard-back .card-category,
+body.theme-clay.group-git .flashcard-back .card-category {
+    background: rgba(255, 255, 255, 0.2) !important;
+    color: #ffffff !important;
+}
+body.theme-clay.group-infection .flashcard-back .card-hint,
+body.theme-clay.group-dermatology .flashcard-back .card-hint,
+body.theme-clay.group-git .flashcard-back .card-hint {
+    color: rgba(255, 255, 255, 0.78) !important;
+}
+body.theme-clay.dark-theme .flashcard-front {
+    background: #131c2e !important;
+    color: #f8fafc !important;
+    border-color: var(--track-border, rgba(148, 163, 184, 0.22)) !important;
+}
+
+/* ---- 13H. Mobile Bottom Navigation Bar (<=768px Only) ---- */
+.mobile-bottom-nav,
+#app-layout.hidden .mobile-bottom-nav {
+    display: none !important;
+}
+@media (max-width: 768px) {
+    #app-layout:not(.hidden) .mobile-bottom-nav {
+        position: fixed;
+        left: 10px;
+        right: 10px;
+        bottom: max(10px, env(safe-area-inset-bottom));
+        z-index: 950;
+        display: flex !important;
+        align-items: stretch;
+        justify-content: space-around;
+        gap: 2px;
+        padding: 6px 6px;
+        border-radius: 20px;
+        background: rgba(255, 255, 255, 0.94);
+        backdrop-filter: blur(16px);
+        -webkit-backdrop-filter: blur(16px);
+        border: 1px solid var(--track-border, rgba(148, 163, 184, 0.22));
+        box-shadow: 0 12px 32px rgba(15, 23, 42, 0.18);
+    }
+    body.dark-theme .mobile-bottom-nav {
+        background: rgba(15, 23, 42, 0.94);
+        border-color: rgba(148, 163, 184, 0.18);
+        box-shadow: 0 14px 36px rgba(0, 0, 0, 0.55);
+    }
+    .mobile-bottom-item {
+        flex: 1;
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 3px;
+        padding: 7px 4px;
+        border-radius: 14px;
+        border: none;
+        background: transparent;
+        color: #64748b;
+        font-size: 0.67rem;
+        font-weight: 700;
+        text-decoration: none;
+        cursor: pointer;
+        transition: background-color 0.2s ease, color 0.2s ease, transform 0.15s ease;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        -webkit-tap-highlight-color: transparent;
+    }
+    body.dark-theme .mobile-bottom-item {
+        color: #94a3b8;
+    }
+    .mobile-bottom-item i {
+        font-size: 1.05rem;
+    }
+    .mobile-bottom-item.active {
+        background: var(--track-soft, rgba(37, 99, 235, 0.12));
+        color: var(--track-primary, #2563eb);
+    }
+    .mobile-bottom-item:active {
+        transform: scale(0.95);
+    }
+
+    /* Lift sticky Start Quiz bar cleanly ABOVE mobile bottom nav */
+    .generate-actions-bar {
+        bottom: calc(80px + env(safe-area-inset-bottom)) !important;
+    }
+    /* Extra bottom scroll breathing room so content never hides behind Bottom Nav */
+    .main-content {
+        padding-bottom: calc(108px + env(safe-area-inset-bottom)) !important;
+    }
+    /* Keep floating expand button hidden when Bottom Nav Menu button is visible on mobile */
+    .app-layout.sidebar-collapsed .btn-sidebar-expand-floating {
+        display: none !important;
+    }
 }

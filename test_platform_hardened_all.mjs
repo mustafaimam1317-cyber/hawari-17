@@ -214,8 +214,8 @@ console.log("\n--- SUITE 4: Admin Question Bank & Sync Engine ---");
 
 // Check downloadFullQuestionBankFromCloud separation
 assert(
-    appJsContent.includes("// 2. If student (NEVER FOR ADMIN!), fetch sanitized questions"),
-    "Admin must never be given sanitized questions via rpc/get_sanitized_questions"
+    appJsContent.includes("admin_get_master_questions_rpc") && appJsContent.includes("rpc/get_sanitized_questions"),
+    "Admin must use admin_get_master_questions_rpc while students use rpc/get_sanitized_questions"
 );
 console.log("  ✅ [PASS] Admin questions fetch strictly isolated from student sanitized question RPC.");
 

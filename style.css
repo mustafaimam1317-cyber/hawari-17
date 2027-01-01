@@ -10,8 +10,8 @@
 /* ================= STYLE SYSTEM VARIABLES ================= */
 :root, .light-theme {
     /* Fonts */
-    --font-primary: 'Inter', sans-serif;
-    --font-heading: 'Outfit', sans-serif;
+    --font-primary: 'Inter', 'Cairo', sans-serif;
+    --font-heading: 'Outfit', 'Cairo', sans-serif;
 
     /* Theme-independent Colors */
     --color-success: #10b981;
@@ -435,6 +435,7 @@ h1, h2, h3, h4, h5, h6 {
     display: grid;
     grid-template-columns: var(--sidebar-width) 1fr;
     min-height: 100vh;
+    min-height: 100dvh;
 }
 
 /* Sidebar */
@@ -444,6 +445,7 @@ h1, h2, h3, h4, h5, h6 {
     display: flex;
     flex-direction: column;
     height: 100vh;
+    height: 100dvh;
     position: sticky;
     top: 0;
     z-index: 100;
@@ -628,6 +630,7 @@ input:checked + .slider:before {
     padding: 40px;
     overflow-y: auto;
     height: 100vh;
+    height: 100dvh;
 }
 .view-section {
     animation: fadeIn 0.3s ease;
@@ -977,6 +980,7 @@ input:checked + .slider:before {
     border: 1px solid var(--border-color);
     border-radius: 12px;
     height: calc(100vh - 180px);
+    height: calc(100dvh - 180px);
     background-color: var(--bg-secondary);
     overflow: hidden;
 }
@@ -1378,6 +1382,7 @@ input:checked + .slider:before {
     display: grid;
     grid-template-columns: 240px 1fr 280px;
     height: calc(100vh - 70px);
+    height: calc(100dvh - 70px);
     overflow: hidden;
     transition: grid-template-columns 0.2s ease-in-out;
 }
@@ -1803,6 +1808,7 @@ input:checked + .slider:before {
     display: grid;
     grid-template-columns: 260px 1fr;
     min-height: 100vh;
+    min-height: 100dvh;
     transition: grid-template-columns 0.3s ease;
 }
 .app-layout.sidebar-collapsed {
@@ -1833,6 +1839,7 @@ input:checked + .slider:before {
 /* ================= LANDING PAGE STYLES ================= */
 .landing-page-container {
     min-height: 100vh;
+    min-height: 100dvh;
     background: radial-gradient(circle at 10% 20%, rgb(4, 21, 45) 0%, rgb(13, 27, 49) 90.1%);
     color: #ffffff;
     padding: 80px 24px;
@@ -2270,6 +2277,42 @@ body.group-dermatology.dark-theme {
     --primary-color-soft: rgba(244, 114, 182, 0.15);
 }
 
+body.group-git {
+    --primary-color: #059669; /* Emerald */
+    --primary-color-hover: #047857;
+    --primary-color-soft: rgba(5, 150, 105, 0.09);
+}
+body.group-git.dark-theme {
+    --primary-color: #10b981; /* Vibrant Emerald */
+    --primary-color-hover: #34d399;
+    --primary-color-soft: rgba(16, 185, 129, 0.16);
+}
+
+/* GIT-scoped subtle accent styling (matches Infection & Dermatology layout in both light & dark modes) */
+body.group-git #landing-page .landing-logo {
+    background: transparent !important;
+    border: none !important;
+    box-shadow: none !important;
+    width: auto !important;
+    height: auto !important;
+    padding: 0 !important;
+    margin: 0 auto 20px auto !important;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--primary-color);
+}
+body.group-git #landing-page .landing-logo i {
+    filter: drop-shadow(0 8px 18px rgba(5, 150, 105, 0.25));
+}
+body.group-git #landing-page .landing-tagline {
+    color: var(--primary-color);
+    font-weight: 600;
+}
+body.group-git .auth-card .brand-logo-icon {
+    color: var(--primary-color);
+}
+
 /* ================= COURSE SELECTOR PAGE ================= */
 .course-selector-page {
     position: fixed;
@@ -2345,10 +2388,10 @@ body.light-theme.theme-clay .selector-header p {
 
 .selector-cards-container {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
-    gap: 30px;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 28px;
     width: 100%;
-    max-width: 1100px;
+    max-width: 920px;
     animation: fadeInUp 0.8s ease;
 }
 
@@ -2411,6 +2454,11 @@ body.light-theme.theme-clay .selector-header p {
     border-color: rgba(236, 72, 153, 0.4);
 }
 
+.course-card.git-card:hover {
+    box-shadow: 0 20px 40px rgba(16, 185, 129, 0.18);
+    border-color: rgba(16, 185, 129, 0.45);
+}
+
 .course-icon-wrapper {
     width: 80px;
     height: 80px;
@@ -2437,6 +2485,12 @@ body.light-theme.theme-clay .selector-header p {
     background: linear-gradient(135deg, rgba(236, 72, 153, 0.2) 0%, rgba(244, 114, 182, 0.2) 100%);
     color: #f472b6;
     border: 1px solid rgba(244, 114, 182, 0.3);
+}
+
+.git-card .course-icon-wrapper {
+    background: linear-gradient(135deg, rgba(5, 150, 105, 0.22) 0%, rgba(13, 148, 136, 0.22) 100%);
+    color: #10b981;
+    border: 1px solid rgba(16, 185, 129, 0.35);
 }
 
 .course-card h2 {
@@ -2700,18 +2754,37 @@ body.light-theme.theme-clay .selector-header p {
         top: 0 !important;
         bottom: 0 !important;
         width: 260px !important;
+        max-width: 82vw !important;
+        height: 100vh !important;
+        height: 100dvh !important;
         z-index: 1000 !important;
-        transform: translateX(0);
+        transform: translateX(0) !important;
+        visibility: visible !important;
+        pointer-events: auto !important;
+        box-shadow: 12px 0 36px rgba(15, 23, 42, 0.22) !important;
+        transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1), visibility 0.28s ease !important;
     }
     .app-layout.sidebar-collapsed .sidebar {
-        transform: translateX(-260px) !important;
-        width: 0 !important;
+        transform: translateX(-105%) !important;
+        width: 260px !important;
+        max-width: 82vw !important;
+        visibility: hidden !important;
+        pointer-events: none !important;
+        box-shadow: none !important;
     }
     .btn-sidebar-expand-floating {
         position: fixed !important;
-        left: 15px !important;
-        bottom: 15px !important;
+        top: 12px !important;
+        left: 12px !important;
+        bottom: auto !important;
         z-index: 999 !important;
+    }
+    .main-content {
+        padding: 20px 16px 108px 16px !important;
+        height: auto !important;
+        min-height: 100vh !important;
+        min-height: 100dvh !important;
+        overflow-x: hidden !important;
     }
     .dashboard-main-grid {
         grid-template-columns: 1fr !important;
@@ -3273,6 +3346,7 @@ body.light-theme.theme-clay .selector-header p {
     .notebook-layout {
         grid-template-columns: 240px 1fr;
         height: calc(100vh - 140px);
+        height: calc(100dvh - 140px);
     }
     .book-toolbar .toolbar-group {
         flex-wrap: wrap;
@@ -3300,6 +3374,7 @@ body.light-theme.theme-clay .selector-header p {
         flex-direction: column !important;
         height: auto !important;
         min-height: calc(100vh - 120px) !important;
+        min-height: calc(100dvh - 120px) !important;
         border-radius: 12px !important;
         overflow: visible !important;
     }

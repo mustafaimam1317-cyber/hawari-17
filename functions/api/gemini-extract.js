@@ -22,7 +22,49 @@ export async function onRequestPost(context) {
         const rawText = String(body.text || "").substring(0, 100000);
         const defaultTopic = String(body.defaultTopic || "Infectious Diseases");
         const defaultSource = String(body.defaultSource || "PAST_PAPER");
-        const apiKey = (env && env.GEMINI_API_KEY ? env.GEMINI_API_KEY : (body.apiKey || "")).trim();
+        const callerKey = String(body.apiKey || "").trim();
+        const serverKey = (env && env.GEMINI_API_KEY ? String(env.GEMINI_API_KEY).trim() : "");
+        const apiKey = serverKey || callerKey;
+
+        // Require verified admin credentials when using the server-side GEMINI_API_KEY
+        if (serverKey && !callerKey) {
+            const adminEmail = String(body.adminEmail || "").trim().toLowerCase();
+            const adminHash = String(body.adminHash || "").trim();
+            const supabaseAnonKey = (env && env.SUPABASE_ANON_KEY ? String(env.SUPABASE_ANON_KEY).trim() : String(body.supabaseAnonKey || "").trim());
+
+            if (!adminEmail || !adminHash || !supabaseAnonKey) {
+                return new Response(JSON.stringify({
+                    success: false,
+                    error: "Unauthorized admin credentials"
+                }), {
+                    status: 401,
+                    headers: { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*" }
+                });
+            }
+
+            const verifyRes = await fetch("https://vjbweuzwpzjkskylgvez.supabase.co/rest/v1/rpc/verify_admin_rpc_auth", {
+                method: "POST",
+                headers: {
+                    "Content-Type": "application/json",
+                    "apikey": supabaseAnonKey,
+                    "Authorization": `Bearer ${supabaseAnonKey}`
+                },
+                body: JSON.stringify({
+                    p_admin_email: adminEmail,
+                    p_admin_hash: adminHash
+                })
+            });
+            const verifyOk = verifyRes.ok && (await verifyRes.json()) === true;
+            if (!verifyOk) {
+                return new Response(JSON.stringify({
+                    success: false,
+                    error: "Unauthorized admin credentials"
+                }), {
+                    status: 401,
+                    headers: { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*" }
+                });
+            }
+        }
 
         if (!apiKey) {
             return new Response(JSON.stringify({

@@ -1,7 +1,7 @@
 {
   "name": "Hawari Course Platform",
   "short_name": "Hawari",
-  "description": "Premium UWorld Quiz System",
+  "description": "Clinical Medical Quiz, Active-Recall Flashcards & Structured Exam Preparation",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#0f172a",

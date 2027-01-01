@@ -6,7 +6,7 @@ const client = new Client({
     host: 'aws-1-eu-central-1.pooler.supabase.com',
     port: 5432,
     user: 'postgres.vjbweuzwpzjkskylgvez',
-    password: '30407011316392',
+    password: process.env.DB_PASS || (() => { throw new Error('Set DB_PASS env var'); })(),
     database: 'postgres',
     ssl: { rejectUnauthorized: false }
 });

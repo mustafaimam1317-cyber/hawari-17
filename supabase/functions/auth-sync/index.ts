@@ -15,6 +15,15 @@ serve(async (req) => {
   }
 
   try {
+    const syncSecret = Deno.env.get("ADMIN_SYNC_SECRET");
+    const providedSecret = req.headers.get("x-admin-sync-secret") || "";
+    if (!syncSecret || providedSecret !== syncSecret) {
+      return new Response(
+        JSON.stringify({ error: "Forbidden" }),
+        { status: 403, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
+    }
+
     const { email, password } = await req.json();
 
     if (!email || !password) {
@@ -24,7 +33,7 @@ serve(async (req) => {
       );
     }
 
-    const supabaseUrl = Deno.env.get("SUPABASE_URL") || "https://sueksolsletlhunpbtix.supabase.co";
+    const supabaseUrl = Deno.env.get("SUPABASE_URL") || "https://vjbweuzwpzjkskylgvez.supabase.co";
     const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
 
     if (!serviceRoleKey) {

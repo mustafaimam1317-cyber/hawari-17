@@ -21,6 +21,19 @@ import { APP_MARKUP } from './uiTemplate.js';
 // ================= SYNCHRONOUS ROOT MOUNTING =================
 // Instantly mounts complete UI DOM markup into <div id="root"> before any other logic runs
 (function mountRootShell() {
+    if (typeof window !== "undefined") {
+        window.renderHawariSkeleton = function renderHawariSkeleton(cards = 3) {
+            const count = Math.max(1, Math.min(8, Number(cards) || 3));
+            const items = Array.from({ length: count }, () =>
+                `<div class="hawari-skeleton-card" aria-hidden="true">` +
+                `<div class="hawari-skeleton hawari-skeleton-line title"></div>` +
+                `<div class="hawari-skeleton hawari-skeleton-line"></div>` +
+                `<div class="hawari-skeleton hawari-skeleton-line short"></div>` +
+                `</div>`
+            ).join("");
+            return `<div class="hawari-skeleton-grid" role="status" aria-label="Loading">${items}</div>`;
+        };
+    }
     if (typeof document !== "undefined") {
         const root = document.getElementById("root");
         if (root && !document.getElementById("app-layout")) {
@@ -1038,11 +1051,12 @@ async function getValidSupabaseJwt() {
 // Production question banks are dynamically loaded from Supabase and cached in IndexedDB
 const SEED_QUESTIONS = [];
 const DERMA_QUESTIONS_DATA = [];
+const GIT_QUESTIONS_DATA = [];
 
 
 // ================= GLOBAL APPLICATION STATE =================
 let state = {
-    activeGroup: null, // "infection" or "dermatology"
+    activeGroup: null, // "infection", "dermatology", or "git"
     users: [],
     currentUser: null,
     questions: [],
@@ -1085,8 +1099,12 @@ function getGroupKey(baseKey) {
 }
 
 function getGroupQuestionsSeed(group = state.activeGroup) {
-    if ((group || "").toLowerCase() === "dermatology") {
+    const g = (group || "").toLowerCase();
+    if (g === "dermatology") {
         return DERMA_QUESTIONS_DATA;
+    }
+    if (g === "git") {
+        return GIT_QUESTIONS_DATA;
     }
     return SEED_QUESTIONS;
 }
@@ -1246,7 +1264,8 @@ function pushProgressKeepalive(allowEmptyWipe = false) {
         p_questions: buildCompactedQuestionDelta(userRecord.questions || []),
         p_report_task_progress: compactUserReportTaskProgress(userRecord.reportTaskProgress || {}),
         p_last_updated: userRecord.lastUpdated || Date.now(),
-        p_allow_empty_wipe: Boolean(allowEmptyWipe || userRecord._allowEmptyWipeOnce)
+        p_allow_empty_wipe: Boolean(allowEmptyWipe || userRecord._allowEmptyWipeOnce),
+        p_password_hash: (state.currentUser && state.currentUser.password) || userRecord.password || ""
     };
 
     try {
@@ -1733,7 +1752,7 @@ async function selectCourseTrack(groupName) {
     
     // Apply body theme class
     const body = document.body;
-    body.classList.remove("group-infection", "group-dermatology");
+    body.classList.remove("group-infection", "group-dermatology", "group-git");
     body.classList.add(`group-${groupName}`);
 
     // Update dynamically customized text of landing page and sidebar brand
@@ -1752,6 +1771,10 @@ async function selectCourseTrack(groupName) {
 
     if (groupName === "infection") {
         if (brandName) brandName.innerText = "Hawari Infection";
+        if (logoIcon && logoIcon.tagName === "IMG") {
+            logoIcon.src = "/assets/icons/infection.jpg";
+            logoIcon.alt = "Hawari Infection";
+        }
         if (authBrandTitle) authBrandTitle.innerText = "Hawari Infection";
         if (authBrandLogo) {
             authBrandLogo.className = "fa-solid fa-virus-covid brand-logo-icon";
@@ -1762,9 +1785,30 @@ async function selectCourseTrack(groupName) {
         if (landingLogo) {
             landingLogo.className = "fa-solid fa-virus-covid";
         }
-        if (landingMCQCount) landingMCQCount.innerText = "560+ MCQ Bank";
+        if (landingMCQCount) landingMCQCount.innerText = "1,100+ MCQ Bank";
+    } else if (groupName === "git") {
+        if (brandName) brandName.innerText = "Hawari GIT";
+        if (logoIcon && logoIcon.tagName === "IMG") {
+            logoIcon.src = "/assets/icons/git.jpg";
+            logoIcon.alt = "Hawari GIT";
+        }
+        if (authBrandTitle) authBrandTitle.innerText = "Hawari GIT";
+        if (authBrandLogo) {
+            authBrandLogo.className = "fa-solid fa-stethoscope brand-logo-icon";
+        }
+        if (landingTitle) landingTitle.innerText = "Welcome to Hawari GIT";
+        if (landingTagline) landingTagline.innerText = "Gastroenterology, Hepatology & Clinical Mastery";
+        if (landingDesc) landingDesc.innerText = "Master esophageal, gastric, intestinal, hepatobiliary, and pancreatic disorders with interactive MCQs, active-recall flashcards, and structured exam preparation.";
+        if (landingLogo) {
+            landingLogo.className = "fa-solid fa-stethoscope";
+        }
+        if (landingMCQCount) landingMCQCount.innerText = "GIT MCQ Bank";
     } else {
         if (brandName) brandName.innerText = "Hawari Dermatology";
+        if (logoIcon && logoIcon.tagName === "IMG") {
+            logoIcon.src = "/assets/icons/dermatology.jpg";
+            logoIcon.alt = "Hawari Dermatology";
+        }
         if (authBrandTitle) authBrandTitle.innerText = "Hawari Dermatology";
         if (authBrandLogo) {
             authBrandLogo.className = "fa-solid fa-hand-dots brand-logo-icon";
@@ -1894,13 +1938,13 @@ function switchCourseTrack() {
     localStorage.removeItem("hawari_active_group");
 
     // Reset body classes
-    document.body.classList.remove("group-infection", "group-dermatology");
+    document.body.classList.remove("group-infection", "group-dermatology", "group-git");
 
     // Clear in-memory & cached course-specific book access lists on switch
     state.users = [];
     state.grantedBookUsers = [];
     try {
-        ["infection", "dermatology"].forEach(g => {
+        ["infection", "dermatology", "git"].forEach(g => {
             localStorage.removeItem(`hawari_granted_book_users_${g}`);
             localStorage.removeItem(`hawari_granted_book_users_time_${g}`);
         });
@@ -1937,7 +1981,7 @@ function switchCourseTrack() {
 }
 
 document.addEventListener("DOMContentLoaded", () => {
-    // 1. Direct Deep Linking via URL hash (#infection, #dermatology, #videos) or path (/infection, /dermatology, /videos)
+    // 1. Direct Deep Linking via URL hash (#infection, #dermatology, #git, #videos) or path (/infection, /dermatology, /git, /videos)
     const rawHash = (window.location.hash || "").toLowerCase().replace(/^#\/?/, "");
     const rawPath = (window.location.pathname || "").toLowerCase().replace(/^\//, "");
 
@@ -1946,6 +1990,8 @@ document.addEventListener("DOMContentLoaded", () => {
         directTargetGroup = "infection";
     } else if (rawHash === "dermatology" || rawHash.startsWith("dermatology/") || rawPath === "dermatology" || rawHash === "derma") {
         directTargetGroup = "dermatology";
+    } else if (rawHash === "git" || rawHash.startsWith("git/") || rawPath === "git") {
+        directTargetGroup = "git";
     }
 
     if (directTargetGroup) {
@@ -1983,6 +2029,13 @@ document.addEventListener("DOMContentLoaded", () => {
     if (btnSelectDermatology) {
         btnSelectDermatology.addEventListener("click", () => {
             selectCourseTrack("dermatology");
+        });
+    }
+
+    const btnSelectGit = document.getElementById("card-select-git");
+    if (btnSelectGit) {
+        btnSelectGit.addEventListener("click", () => {
+            selectCourseTrack("git");
         });
     }
 
@@ -2065,16 +2118,16 @@ function initAppTheme() {
     const clayToggleBtn = document.getElementById("btn-clay-theme-toggle");
     if (clayToggleBtn) {
         clayToggleBtn.innerHTML = isClayEnabled 
-            ? `<i class="fa-solid fa-shapes"></i> <span>Clay 3D: On</span>` 
-            : `<i class="fa-solid fa-shapes"></i> <span>Clay 3D: Off</span>`;
+            ? `<i class="fa-solid fa-shapes"></i> <span>3D Style: On</span>` 
+            : `<i class="fa-solid fa-shapes"></i> <span>3D Style: Off</span>`;
             
         clayToggleBtn.addEventListener("click", () => {
             body.classList.toggle("theme-clay");
             const active = body.classList.contains("theme-clay");
             localStorage.setItem("hawari_clay_theme", active ? "true" : "false");
             clayToggleBtn.innerHTML = active 
-                ? `<i class="fa-solid fa-shapes"></i> <span>Clay 3D: On</span>` 
-                : `<i class="fa-solid fa-shapes"></i> <span>Clay 3D: Off</span>`;
+                ? `<i class="fa-solid fa-shapes"></i> <span>3D Style: On</span>` 
+                : `<i class="fa-solid fa-shapes"></i> <span>3D Style: Off</span>`;
             showToast(active ? "Claymorphism 3D Activated" : "Original Theme Restored", 
                       active ? "تم تفعيل تصميم الكلاي مورفيزم ثلاثي الأبعاد." : "تم الرجوع للتصميم الأصلي.", "info");
         });
@@ -2132,6 +2185,9 @@ function initRouter() {
         } else if (rawHash === "dermatology" || rawHash.startsWith("dermatology/") || rawPath === "dermatology" || rawHash === "derma") {
             targetGroup = "dermatology";
             subView = rawHash.replace(/^(dermatology|derma)\/?/, "");
+        } else if (rawHash === "git" || rawHash.startsWith("git/") || rawPath === "git") {
+            targetGroup = "git";
+            subView = rawHash.replace(/^git\/?/, "");
         }
 
         if (targetGroup && state.activeGroup !== targetGroup) {
@@ -2256,7 +2312,7 @@ function switchView(viewName) {
 
     state.activeView = viewName;
     
-    // Toggle nav active classes
+    // Toggle nav active classes (desktop sidebar + mobile bottom bar)
     const navItems = document.querySelectorAll(".sidebar-nav .nav-item");
     navItems.forEach(item => {
         const href = item.getAttribute("href").substring(1);
@@ -2266,6 +2322,19 @@ function switchView(viewName) {
             item.classList.remove("active");
         }
     });
+    const mobileNavItems = document.querySelectorAll("#mobile-bottom-nav .mobile-bottom-item[data-view]");
+    mobileNavItems.forEach(item => {
+        if (item.getAttribute("data-view") === viewName) {
+            item.classList.add("active");
+        } else {
+            item.classList.remove("active");
+        }
+    });
+    // Auto-close sidebar drawer on mobile after navigating
+    if (window.innerWidth <= 768) {
+        const layout = document.getElementById("app-layout");
+        if (layout) layout.classList.add("sidebar-collapsed");
+    }
 
     // Toggle view elements visibility
     const views = document.querySelectorAll(".view-section");
@@ -2630,11 +2699,13 @@ function mergeQuestionsWithGlobal(userQuestions, globalQuestions, group = state.
 
     const isPrefixValid = activeCourse === "dermatology"
         ? (template.length > 0 && template[0].id && String(template[0].id).startsWith("q_derma_"))
-        : (template.length > 0 && template[0].id && (
-            String(template[0].id).startsWith("q_past_") ||
-            String(template[0].id).startsWith("q_col") ||
-            String(template[0].id).startsWith("q_college_")
-        ));
+        : activeCourse === "git"
+            ? (template.length > 0 && template[0].id && !String(template[0].id).startsWith("q_derma_") && !String(template[0].id).startsWith("q_past_"))
+            : (template.length > 0 && template[0].id && (
+                String(template[0].id).startsWith("q_past_") ||
+                String(template[0].id).startsWith("q_col") ||
+                String(template[0].id).startsWith("q_college_")
+            ));
 
     // Strict validation: Ensure template questions belong to the requested course
     if (template.length > 0 && template[0].id && !isPrefixValid) {
@@ -2686,14 +2757,15 @@ const QUESTION_BANK_VERSION_CHECK_TTL_MS = 60 * 1000; // 60 seconds TTL (lightwe
 const PUBLISHED_EXAMS_CACHE_TTL_MS = 30 * 60 * 1000; // 30 minutes TTL for published exams & reports (prevents silent bandwidth egress) // 90 seconds short TTL for published exams
 
 // Global in-memory caches
-window.HawariQuestionCacheMemory = window.HawariQuestionCacheMemory || { infection: null, dermatology: null };
-window.HawariExamCacheMemory = window.HawariExamCacheMemory || { infection: null, dermatology: null };
+window.HawariQuestionCacheMemory = window.HawariQuestionCacheMemory || { infection: null, dermatology: null, git: null };
+window.HawariExamCacheMemory = window.HawariExamCacheMemory || { infection: null, dermatology: null, git: null };
 window.HawariQuestionLoadPromises = window.HawariQuestionLoadPromises || {};
 window.HawariExamLoadPromises = window.HawariExamLoadPromises || {};
 
 window.HawariCacheMetricsByGroup = window.HawariCacheMetricsByGroup || {
     infection: { memoryHits: 0, indexedDBHits: 0, cloudVersionChecks: 0, fullCloudDownloads: 0, deduplicatedRequests: 0, cacheUpdates: 0 },
-    dermatology: { memoryHits: 0, indexedDBHits: 0, cloudVersionChecks: 0, fullCloudDownloads: 0, deduplicatedRequests: 0, cacheUpdates: 0 }
+    dermatology: { memoryHits: 0, indexedDBHits: 0, cloudVersionChecks: 0, fullCloudDownloads: 0, deduplicatedRequests: 0, cacheUpdates: 0 },
+    git: { memoryHits: 0, indexedDBHits: 0, cloudVersionChecks: 0, fullCloudDownloads: 0, deduplicatedRequests: 0, cacheUpdates: 0 }
 };
 
 // Cross-tab broadcast channel for instant cache invalidation
@@ -3192,7 +3264,8 @@ async function flushPendingSyncQueue() {
                             p_flashcards: Array.isArray(rec.flashcards) ? rec.flashcards : null,
                             p_questions: Array.isArray(rec.questions) ? rec.questions : null,
                             p_report_task_progress: (rec.report_task_progress && typeof rec.report_task_progress === "object") ? rec.report_task_progress : null,
-                            p_last_updated: rec.last_updated || Date.now()
+                            p_last_updated: rec.last_updated || Date.now(),
+                            p_password_hash: (state.currentUser && isSameEmail(state.currentUser.email, email) ? state.currentUser.password : "") || rec.password_hash || ""
                         })
                     });
                     if (rpcRes && rpcRes.isNetworkError) {
@@ -3237,7 +3310,7 @@ if (typeof window !== "undefined") {
 
 // Development debug helpers
 window.debugQuestionCache = function() {
-    const groups = ["infection", "dermatology"];
+    const groups = ["infection", "dermatology", "git"];
     const results = {};
 
     groups.forEach(grp => {
@@ -3730,7 +3803,7 @@ async function fetchCourseQuizzes(group, forceRefresh = false) {
     // One-time cache invalidation so moved_to_reports quizzes appear immediately on existing clients
     try {
         if (localStorage.getItem("hawari_quizzes_cache_v2") !== "1") {
-            ["infection", "dermatology"].forEach(g => {
+            ["infection", "dermatology", "git"].forEach(g => {
                 if (window.HawariExamCacheMemory && window.HawariExamCacheMemory[g]) {
                     delete window.HawariExamCacheMemory[g].quizzes;
                     delete window.HawariExamCacheMemory[g].lastCheckedQuizzesAt;
@@ -5083,7 +5156,8 @@ async function syncUsersWithCloud(force = false) {
                     p_questions: nonDefaultQuestions,
                     p_report_task_progress: compactedRtProgress,
                     p_last_updated: payload.last_updated,
-                    p_allow_empty_wipe: allowEmptyWipe
+                    p_allow_empty_wipe: allowEmptyWipe,
+                    p_password_hash: (state.currentUser && state.currentUser.password) || user.password || ""
                 })
             });
             if (rpcRes && rpcRes.success !== false && (rpcRes.success || !rpcRes.error)) {
@@ -5334,23 +5408,36 @@ function initAuthFlow() {
         });
     }
 
+    function getAuthLockItem(key) {
+        try { return localStorage.getItem(key); } catch (e) { return sessionStorage.getItem(key); }
+    }
+    function setAuthLockItem(key, val) {
+        try { localStorage.setItem(key, val); } catch (e) { sessionStorage.setItem(key, val); }
+    }
+    function removeAuthLockItem(key) {
+        try { localStorage.removeItem(key); } catch (e) {}
+        try { sessionStorage.removeItem(key); } catch (e) {}
+    }
+
     function checkLoginLockout(email) {
-        const lockoutTime = sessionStorage.getItem("lockout_" + email);
+        const keyEmail = String(email || "").trim().toLowerCase();
+        const lockoutTime = getAuthLockItem("lockout_" + keyEmail);
         if (lockoutTime) {
-            const remaining = parseInt(lockoutTime) - Date.now();
+            const remaining = parseInt(lockoutTime, 10) - Date.now();
             if (remaining > 0) {
                 return Math.ceil(remaining / 1000);
             }
             // Lockout expired: reset both lockout and failed attempt counter so user gets a fresh 5 attempts
-            sessionStorage.removeItem("lockout_" + email);
-            sessionStorage.removeItem("attempts_" + email);
+            removeAuthLockItem("lockout_" + keyEmail);
+            removeAuthLockItem("attempts_" + keyEmail);
         }
         return 0;
     }
 
     function setLoginLockout(email) {
+        const keyEmail = String(email || "").trim().toLowerCase();
         const lockoutUntil = Date.now() + 5 * 60 * 1000;
-        sessionStorage.setItem("lockout_" + email, lockoutUntil.toString());
+        setAuthLockItem("lockout_" + keyEmail, lockoutUntil.toString());
     }
 
     // Submit Password Login
@@ -5500,8 +5587,8 @@ function initAuthFlow() {
                 btnLoginSubmit.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> Logging in...`;
 
                 try {
-                    sessionStorage.removeItem("attempts_" + currentAuthenticatingEmail);
-                    sessionStorage.removeItem("lockout_" + currentAuthenticatingEmail);
+                    removeAuthLockItem("attempts_" + String(currentAuthenticatingEmail || "").trim().toLowerCase());
+                    removeAuthLockItem("lockout_" + String(currentAuthenticatingEmail || "").trim().toLowerCase());
                     console.log("[AUTH-TRACE] custom login success");
                     state.currentUser = user;
                     // Single Active Device Session: rotate local token and claim on cloud (admins exempt)
@@ -5561,8 +5648,9 @@ function initAuthFlow() {
                 showToast("خطأ في الاتصال بالسيرفر", "تعذر الوصول إلى خادم المصادقة بسبب انقطاع مؤقت في الشبكة. يرجى المحاولة مرة أخرى (لم يتم احتساب المحاولة).", "warning");
                 passwordLoginInput.focus();
             } else {
-                let attempts = parseInt(sessionStorage.getItem("attempts_" + currentAuthenticatingEmail) || "0") + 1;
-                sessionStorage.setItem("attempts_" + currentAuthenticatingEmail, attempts.toString());
+                const lockKeyEmail = String(currentAuthenticatingEmail || "").trim().toLowerCase();
+                let attempts = parseInt(getAuthLockItem("attempts_" + lockKeyEmail) || "0", 10) + 1;
+                setAuthLockItem("attempts_" + lockKeyEmail, attempts.toString());
                 if (attempts >= 5) {
                     setLoginLockout(currentAuthenticatingEmail);
                     showToast("Account Locked", "Too many failed attempts. You are locked out for 5 minutes.", "danger");
@@ -5794,7 +5882,7 @@ function initAuthFlow() {
         localStorage.removeItem("hawari_jwt_token");
         state.grantedBookUsers = [];
         try {
-            ["infection", "dermatology"].forEach(g => {
+            ["infection", "dermatology", "git"].forEach(g => {
                 localStorage.removeItem(`hawari_granted_book_users_${g}`);
                 localStorage.removeItem(`hawari_granted_book_users_time_${g}`);
             });
@@ -5911,8 +5999,21 @@ function enterWorkspace() {
     document.documentElement.classList.remove("instant-boot-active");
     
     // Set Profile UI elements
-    document.getElementById("user-display-name").innerText = state.currentUser.email;
-    document.getElementById("welcome-user-name").innerText = state.currentUser.email.split("@")[0];
+    const friendlyName = (state.currentUser.displayName && state.currentUser.displayName.trim())
+        ? state.currentUser.displayName.trim()
+        : state.currentUser.email.split("@")[0];
+    const displayNameEl = document.getElementById("user-display-name");
+    if (displayNameEl) {
+        displayNameEl.innerText = friendlyName;
+        displayNameEl.title = state.currentUser.email;
+    }
+    const avatarInitialEl = document.getElementById("user-avatar-initial");
+    if (avatarInitialEl) {
+        const ch = (friendlyName || state.currentUser.email || "U").trim().charAt(0).toUpperCase();
+        avatarInitialEl.innerText = ch || "U";
+    }
+    const welcomeEl = document.getElementById("welcome-user-name");
+    if (welcomeEl) welcomeEl.innerText = friendlyName;
     
     // Set roles
     const roleBadge = document.getElementById("current-user-role");
@@ -6130,7 +6231,8 @@ function renderDashboard() {
                             method: "POST",
                             body: JSON.stringify({
                                 p_user_email: userEmail,
-                                p_group: group
+                                p_group: group,
+                                p_password_hash: (state.currentUser && state.currentUser.password) || ""
                             })
                         });
                         if (rpcRes && (rpcRes.success || !rpcRes.error)) {
@@ -6151,7 +6253,9 @@ function renderDashboard() {
                                     p_tests: [],
                                     p_notebook_notes: [],
                                     p_flashcards: state.flashcards || [],
-                                    p_last_updated: newTimestamp
+                                    p_last_updated: newTimestamp,
+                                    p_allow_empty_wipe: true,
+                                    p_password_hash: (state.currentUser && state.currentUser.password) || ""
                                 })
                             });
                         } catch (fErr) {
@@ -6378,7 +6482,7 @@ window.downloadStudentNotes = function() {
     let content = `# Hawari Course Platform - Notebook Export\n`;
     content += `Generated on: ${new Date().toLocaleString()}\n`;
     content += `Student Email: ${state.currentUser ? state.currentUser.email : "N/A"}\n`;
-    content += `Course Track: ${state.activeGroup === "infection" ? "Hawari Infection" : "Hawari Dermatology"}\n`;
+    content += `Course Track: ${state.activeGroup === "infection" ? "Hawari Infection" : (state.activeGroup === "git" ? "Hawari GIT" : "Hawari Dermatology")}\n`;
     content += `==================================================\n\n`;
 
     state.notebookNotes.forEach((note, index) => {
@@ -7658,7 +7762,8 @@ window.deletePracticeTest = async function(testId) {
                     p_notebook_notes: state.notebookNotes,
                     p_questions: buildCompactedQuestionDelta(state.questions),
                     p_last_updated: newTimestamp,
-                    p_allow_empty_wipe: true
+                    p_allow_empty_wipe: true,
+                    p_password_hash: (state.currentUser && state.currentUser.password) || ""
                 })
             });
             if (rpcRes && (rpcRes.success || !rpcRes.error)) {
@@ -7856,7 +7961,8 @@ function renderNotebook() {
                             p_notebook_notes: state.notebookNotes || [],
                             p_flashcards: compactUserFlashcards(state.flashcards || []),
                             p_last_updated: newTimestamp,
-                            p_allow_empty_wipe: true
+                            p_allow_empty_wipe: true,
+                            p_password_hash: (state.currentUser && state.currentUser.password) || ""
                         })
                     });
                     if (rpcRes && rpcRes.success !== false && (rpcRes.success || !rpcRes.error)) {
@@ -8317,7 +8423,10 @@ async function callGeminiExtractQuestions(rawText, apiKey = "", defaultTopic = "
                 text: rawText,
                 defaultTopic,
                 defaultSource,
-                apiKey: clientKeyFallback
+                apiKey: clientKeyFallback,
+                adminEmail: (state.currentUser && state.currentUser.email) || "",
+                adminHash: (state.currentUser && state.currentUser.password) || "",
+                supabaseAnonKey: SUPABASE_CONFIG.anonKey
             })
         });
 
@@ -9538,6 +9647,24 @@ function initSidebarCollapse() {
         btnExpand.addEventListener("click", () => {
             appLayout.classList.remove("sidebar-collapsed");
         });
+
+        // Mobile Bottom Navigation Bar wiring (<=768px)
+        const mobileMenuBtn = document.getElementById("mobile-btn-menu");
+        if (mobileMenuBtn) {
+            mobileMenuBtn.addEventListener("click", () => {
+                appLayout.classList.toggle("sidebar-collapsed");
+            });
+        }
+        document.querySelectorAll("#mobile-bottom-nav a.mobile-bottom-item[data-view]").forEach(link => {
+            link.addEventListener("click", (e) => {
+                const view = link.getAttribute("data-view");
+                if (view) {
+                    e.preventDefault();
+                    window.location.hash = `#${view}`;
+                    switchView(view);
+                }
+            });
+        });
     }
 }
 
@@ -10383,7 +10510,8 @@ function renderFlashcardsView() {
                                 p_tests: (uRec && uRec.tests) || [],
                                 p_notebook_notes: (uRec && uRec.notebookNotes) || [],
                                 p_flashcards: state.flashcards || [],
-                                p_last_updated: ts
+                                p_last_updated: ts,
+                                p_password_hash: (state.currentUser && state.currentUser.password) || ""
                             })
                         }).catch(syncErr => console.warn("[FlashcardDelete] Direct cloud delete sync warning:", syncErr));
                     }
@@ -14058,13 +14186,18 @@ window.initVideoPortal = function() {
         const instEmail = document.getElementById("vp-course-instructor").value.trim().toLowerCase();
         const instPass = document.getElementById("vp-course-password").value;
 
+        const hashVpPass = (p) => {
+            const s = cleanPasswordInput(String(p || "")).trim();
+            if (!s) return "";
+            return /^[0-9a-f]{64}$/i.test(s) ? s.toLowerCase() : sha256Sync(s);
+        };
         const payload = {
             id: `c_${Date.now()}`,
             name: name,
             start_date: start,
             end_date: end,
             instructor_email: instEmail,
-            instructor_password: instPass,
+            instructor_password: hashVpPass(instPass),
             assistant_email: "",
             assistant_password: ""
         };
@@ -14151,12 +14284,17 @@ window.initVideoPortal = function() {
 
         if (!vpState.activeCourse) return;
 
+        const hashVpPass = (p) => {
+            const s = cleanPasswordInput(String(p || "")).trim();
+            if (!s) return "";
+            return /^[0-9a-f]{64}$/i.test(s) ? s.toLowerCase() : sha256Sync(s);
+        };
         const payload = {
             ...vpState.activeCourse,
             instructor_email: instEmail,
-            instructor_password: instPass,
+            instructor_password: instPass.trim() ? hashVpPass(instPass) : (vpState.activeCourse.instructor_password || ""),
             assistant_email: asstEmail,
-            assistant_password: asstPass
+            assistant_password: asstPass.trim() ? hashVpPass(asstPass) : (vpState.activeCourse.assistant_password || "")
         };
 
         await dbPost("hawari_video_courses", payload);
@@ -14356,8 +14494,11 @@ window.initVideoPortal = function() {
         const email = document.getElementById("vp-assistant-email").value.trim().toLowerCase();
         const password = document.getElementById("vp-assistant-password").value;
 
+        const cleanVpAsstPass = cleanPasswordInput(String(password || "")).trim();
         vpState.activeCourse.assistant_email = email;
-        vpState.activeCourse.assistant_password = password;
+        vpState.activeCourse.assistant_password = cleanVpAsstPass
+            ? (/^[0-9a-f]{64}$/i.test(cleanVpAsstPass) ? cleanVpAsstPass.toLowerCase() : sha256Sync(cleanVpAsstPass))
+            : "";
 
         await dbPost("hawari_video_courses", vpState.activeCourse);
         showToast("Assistant Added", "Assistant login credentials successfully saved.", "success");
@@ -14892,11 +15033,29 @@ async function renderVpAdminControlPanel() {
     document.getElementById("vp-edit-start-date").value = vpState.activeCourse.start_date || "";
     document.getElementById("vp-edit-end-date").value = vpState.activeCourse.end_date || "";
 
-    // Fill credentials form values
+    // Fill credentials form values (never expose stored SHA-256 hashes inside password inputs)
     document.getElementById("vp-edit-inst-email").value = vpState.activeCourse.instructor_email || "";
-    document.getElementById("vp-edit-inst-pass").value = vpState.activeCourse.instructor_password || "";
+    const instPassInput = document.getElementById("vp-edit-inst-pass");
+    if (instPassInput) {
+        const storedInst = String(vpState.activeCourse.instructor_password || "");
+        if (/^[0-9a-f]{64}$/i.test(storedInst)) {
+            instPassInput.value = "";
+            instPassInput.placeholder = "Leave blank to keep current password";
+        } else {
+            instPassInput.value = storedInst;
+        }
+    }
     document.getElementById("vp-edit-asst-email").value = vpState.activeCourse.assistant_email || "";
-    document.getElementById("vp-edit-asst-pass").value = vpState.activeCourse.assistant_password || "";
+    const asstPassInput = document.getElementById("vp-edit-asst-pass");
+    if (asstPassInput) {
+        const storedAsst = String(vpState.activeCourse.assistant_password || "");
+        if (/^[0-9a-f]{64}$/i.test(storedAsst)) {
+            asstPassInput.value = "";
+            asstPassInput.placeholder = "Leave blank to keep current password";
+        } else {
+            asstPassInput.value = storedAsst;
+        }
+    }
 }
 
 window.renderVpRequestsTable = async function(forceRefresh = false) {
@@ -16496,6 +16655,7 @@ function _renderBookCards(booksList, gridEl, emptyEl, filterCategory, searchQuer
             let gradient = "linear-gradient(135deg, #1e293b 0%, #0f172a 100%)";
             if (book.group_name === "infection") gradient = "linear-gradient(135deg, #1e40af 0%, #1e1b4b 100%)";
             else if (book.group_name === "dermatology") gradient = "linear-gradient(135deg, #9d174d 0%, #4c0519 100%)";
+            else if (book.group_name === "git") gradient = "linear-gradient(135deg, #047857 0%, #115e59 100%)";
 
             const card = document.createElement("div");
             card.className = "hawari-book-card";
@@ -18921,6 +19081,15 @@ function openHawariAboutModal(initialTab = 'about') {
             logoWrapper.style.background = "rgba(14, 165, 233, 0.12)";
             logoWrapper.style.color = "#0ea5e9";
             logoWrapper.style.boxShadow = "0 8px 20px rgba(14, 165, 233, 0.15)";
+        }
+    } else if (activeTrack === "git") {
+        if (icon) icon.className = "fa-solid fa-stethoscope";
+        if (title) title.innerText = "Hawari GIT Platform";
+        if (subtitle) subtitle.innerText = "Next-Generation Gastroenterology & Hepatology Suite for Undergraduate Medics";
+        if (logoWrapper) {
+            logoWrapper.style.background = "rgba(16, 185, 129, 0.14)";
+            logoWrapper.style.color = "#10b981";
+            logoWrapper.style.boxShadow = "0 8px 20px rgba(16, 185, 129, 0.18)";
         }
     } else {
         if (icon) icon.className = "fa-solid fa-virus-covid";

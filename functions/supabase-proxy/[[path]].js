@@ -57,12 +57,13 @@ export async function onRequest(context) {
     const isBookFiles = targetPath.includes("/hawari_book_files");
     const isAnnouncements = targetPath.includes("/hawari_announcements");
 
-    // Critical: Auth, Student Progress, and mutations are never cached
+    // Critical: Auth, Student Progress, Quiz Results, and mutations are never cached
     const isPrivateOrAuth = 
         targetPath.includes("/auth/v1") || 
         targetPath.includes("/hawari_users") || 
         targetPath.includes("/hawari_user_book_progress") || 
         targetPath.includes("/hawari_book_annotations") || 
+        targetPath.includes("/hawari_quiz_results") || 
         (!isGet && !isSanitizedQuestionsRpc);
 
     // 1. Private / Auth / Mutations -> Pass-Through (no-store)
@@ -241,51 +242,7 @@ export async function onRequest(context) {
         return originResponse;
     }
 
-    // 3. Quiz Results (GET -> Edge Cached for 15 minutes)
-    if (isQuizResults && isGet) {
-        const cache = caches.default;
-        const cacheKey = new Request(originUrl.toString(), { method: "GET" });
-
-        if (!isPurgeRequested) {
-            const cachedResponse = await cache.match(cacheKey);
-            if (cachedResponse) {
-                const hitHeaders = new Headers(cachedResponse.headers);
-                hitHeaders.set("CF-Cache-Status", "HIT");
-                hitHeaders.set("X-Hawari-Edge", "PAGES-CACHE-HIT");
-                hitHeaders.set("Access-Control-Allow-Origin", "*");
-                return new Response(cachedResponse.body, {
-                    status: cachedResponse.status,
-                    headers: hitHeaders
-                });
-            }
-        }
-
-        const originResponse = await fetch(new Request(originUrl.toString(), {
-            method: "GET",
-            headers: forwardHeaders
-        }));
-
-        if (originResponse.ok) {
-            const responseData = await originResponse.text();
-            const cacheHeaders = new Headers(originResponse.headers);
-            cacheHeaders.set("Access-Control-Allow-Origin", "*");
-            cacheHeaders.set("Cache-Control", "public, max-age=900, s-maxage=900, stale-while-revalidate=120");
-            cacheHeaders.set("CF-Cache-Status", "MISS");
-            cacheHeaders.set("X-Hawari-Edge", "PAGES-CACHE-WRITE");
-
-            const responseToCache = new Response(responseData, {
-                status: originResponse.status,
-                headers: cacheHeaders
-            });
-
-            if (waitUntil) {
-                waitUntil(cache.put(cacheKey, responseToCache.clone()));
-            }
-            return responseToCache;
-        }
-
-        return originResponse;
-    }
+    // 3. Quiz Results are per-student private records (always pass-through via isPrivateOrAuth above)
 
     // 4. Announcements (GET -> Edge Cached for 60 seconds with background revalidation)
     if (isAnnouncements && isGet) {

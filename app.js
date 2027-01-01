@@ -2330,7 +2330,12 @@ function switchView(viewName) {
             item.classList.remove("active");
         }
     });
-    // Auto-close sidebar drawer on mobile after navigating
+    // Auto-close sidebar drawer on mobile & ensure scrolling isn't stuck when no test overlay is open
+    const activeTestOv = document.getElementById("active-test-overlay");
+    const activeQuizOv = document.getElementById("active-quiz-overlay");
+    if ((!activeTestOv || activeTestOv.classList.contains("hidden")) && (!activeQuizOv || activeQuizOv.classList.contains("hidden"))) {
+        document.body.style.overflow = "auto";
+    }
     if (window.innerWidth <= 768) {
         const layout = document.getElementById("app-layout");
         if (layout) layout.classList.add("sidebar-collapsed");

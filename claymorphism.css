@@ -1478,13 +1478,38 @@ body.theme-clay.dark-theme .flashcard-front {
         transform: scale(0.95);
     }
 
+    /* Fix mobile scrolling + Generate Test 2-column squashing */
+    html, body {
+        overflow-x: clip !important;
+        overflow-y: auto !important;
+    }
+    .app-layout {
+        overflow: visible !important;
+        height: auto !important;
+    }
+    .main-content {
+        padding: 18px 14px calc(168px + env(safe-area-inset-bottom)) 14px !important;
+        height: auto !important;
+        min-height: 100vh !important;
+        min-height: 100dvh !important;
+        overflow-y: visible !important;
+        overflow-x: clip !important;
+        -webkit-overflow-scrolling: touch;
+    }
+    .generate-form-layout,
+    .form-row-grid {
+        grid-template-columns: 1fr !important;
+        gap: 14px !important;
+    }
+    .generate-form-layout > *,
+    .form-card {
+        min-width: 0 !important;
+        width: 100% !important;
+        padding: 18px 16px !important;
+    }
     /* Lift sticky Start Quiz bar cleanly ABOVE mobile bottom nav */
     .generate-actions-bar {
         bottom: calc(80px + env(safe-area-inset-bottom)) !important;
-    }
-    /* Extra bottom scroll breathing room so content never hides behind Bottom Nav */
-    .main-content {
-        padding-bottom: calc(108px + env(safe-area-inset-bottom)) !important;
     }
     /* Keep floating expand button hidden when Bottom Nav Menu button is visible on mobile */
     .app-layout.sidebar-collapsed .btn-sidebar-expand-floating {

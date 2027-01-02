@@ -665,6 +665,30 @@ body.theme-clay .annotation-tool-btn.active {
     box-shadow: var(--clay-shadow-btn-pressed) !important;
 }
 
+body.theme-clay .book-subopt-pill,
+body.theme-clay .book-preset-chip,
+body.theme-clay .pen-size-btn {
+    border: none !important;
+    background: var(--clay-bg);
+    box-shadow: var(--clay-shadow-pill);
+}
+
+body.theme-clay .book-subopt-pill.active,
+body.theme-clay .pen-size-btn.active,
+body.theme-clay .book-stylus-toggle.active {
+    background: var(--clay-primary) !important;
+    color: #ffffff !important;
+    box-shadow: var(--clay-shadow-btn-pressed) !important;
+}
+
+body.theme-clay .book-preset-chip.active {
+    box-shadow: inset 2px 2px 5px rgba(58, 28, 54, 0.2), 0 0 0 2px var(--clay-primary) !important;
+}
+
+body.theme-clay #book-canvas-stack {
+    background: #ffffff !important;
+}
+
 /* ---------------- 8. FLASHCARDS (HIGH CONTRAST DISTINCT BACK) ---------------- */
 body.theme-clay .flashcard-card {
     border-radius: var(--clay-radius-xl) !important;

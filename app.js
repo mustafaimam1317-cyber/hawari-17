@@ -16012,12 +16012,26 @@ let bookState = {
     numPages: 0,
     zoom: 1.0,
     fitMode: "normal", // "normal" | "fit-width" | "fit-page"
-    activeTool: "pan", // "pan"|"select"|"lasso"|"pen"|"highlighter"|"text"|"underline"|"strikethrough"|"circle"|"rectangle"|"arrow"|"laser"|"eraser"
+    activeTool: "pan", // "pan"|"select"|"pen"|"highlighter"|"text"|"underline"|"shape"|"laser"|"eraser"
     activeColor: "#2563eb",
-    strokeSize: 2,
-    penSize: 2,
-    highlighterSize: 18,
-    isDrawing: false,
+    strokeSize: 2.5,
+    penColor: "#2563eb",
+    penSize: 2.5,
+    penStyle: "ballpoint", // "ballpoint" | "fountain"
+    highlighterColor: "#ffea00",
+    highlighterSize: 20,
+    highlighterOpacity: 0.60,
+    highlighterStraightSnap: true,
+    laserColor: "#ef4444",
+    laserMode: "trail", // "trail" | "dot"
+    eraserMode: "stroke", // "stroke" | "area"
+    eraserSize: 22,
+    shapeType: "arrow", // "arrow" | "rectangle" | "circle" | "line"
+    shapeSize: 2.5,
+    textFontSize: 17,
+    stylusOnly: false,
+    activePreset: null,
+    selectedAnnotationIndex: null,
     annotations: {}, // { [pageNumber]: [annotationObj1, ...] }
     historyStack: {}, // { [pageNumber]: { undo: [], redo: [] } }
     bookmarks: [], // array of page numbers e.g. [1, 5, 12]
@@ -16027,6 +16041,325 @@ let bookState = {
     activeBookFile: null, // Dynamic active book object. NO DEFAULT 120-page dummy fallback!
     userProgressMap: {}
 };
+
+const BOOK_TOOL_PALETTES = {
+    ink: [
+        { color: "#2563eb", title: "Royal Blue" },
+        { color: "#0f172a", title: "Ink Black" },
+        { color: "#dc2626", title: "Crimson Red" },
+        { color: "#059669", title: "Emerald Green" },
+        { color: "#7c3aed", title: "Violet Ink" }
+    ],
+    highlighter: [
+        { color: "#ffea00", title: "Fluorescent Yellow" },
+        { color: "#00e676", title: "Fluorescent Green" },
+        { color: "#ff3d8b", title: "Fluorescent Pink" },
+        { color: "#00b8ff", title: "Fluorescent Cyan" },
+        { color: "#ff7300", title: "Fluorescent Orange" },
+        { color: "#a855f7", title: "Fluorescent Violet" }
+    ],
+    laser: [
+        { color: "#ef4444", title: "Red Laser" },
+        { color: "#22c55e", title: "Green Laser" },
+        { color: "#3b82f6", title: "Blue Laser" },
+        { color: "#ec4899", title: "Magenta Laser" }
+    ]
+};
+
+const BOOK_QUICK_PRESETS = {
+    "blue-pen": { tool: "pen", color: "#2563eb", size: 2, penStyle: "ballpoint" },
+    "red-pen": { tool: "pen", color: "#dc2626", size: 2.5, penStyle: "ballpoint" },
+    "yellow-hl": { tool: "highlighter", color: "#ffea00", size: 20 }
+};
+
+function getBookToolColor(tool = bookState.activeTool) {
+    if (tool === "highlighter") return bookState.highlighterColor || "#ffea00";
+    if (tool === "laser") return bookState.laserColor || "#ef4444";
+    return bookState.penColor || bookState.activeColor || "#2563eb";
+}
+
+function setBookToolColor(color, tool = bookState.activeTool) {
+    if (!color) return;
+    if (tool === "highlighter") bookState.highlighterColor = color;
+    else if (tool === "laser") bookState.laserColor = color;
+    else bookState.penColor = color;
+    bookState.activeColor = color;
+    bookState.activePreset = null;
+    updateQuickPresetHighlight();
+}
+
+function syncBookOverlayCanvasSizes(pixelW, pixelH, cssW, cssH) {
+    const ids = ["book-pdf-canvas", "book-highlighter-canvas", "book-annotation-canvas", "book-live-canvas"];
+    ids.forEach(id => {
+        const el = document.getElementById(id);
+        if (!el) return;
+        el.width = pixelW;
+        el.height = pixelH;
+        el.style.width = cssW + "px";
+        el.style.height = cssH + "px";
+    });
+    const textLayer = document.getElementById("book-inline-text-layer");
+    if (textLayer) {
+        textLayer.style.width = cssW + "px";
+        textLayer.style.height = cssH + "px";
+    }
+    const stack = document.getElementById("book-canvas-stack");
+    if (stack) {
+        stack.style.width = cssW + "px";
+        stack.style.height = cssH + "px";
+    }
+}
+
+function getBookBasePageDims(canvasEl) {
+    const zoom = bookState.zoom || 1.0;
+    const cssW = canvasEl && canvasEl.style.width ? parseFloat(canvasEl.style.width) : (canvasEl ? canvasEl.getBoundingClientRect().width : 794);
+    const cssH = canvasEl && canvasEl.style.height ? parseFloat(canvasEl.style.height) : (canvasEl ? canvasEl.getBoundingClientRect().height : 1123);
+    return {
+        width: (cssW || 794) / zoom,
+        height: (cssH || 1123) / zoom
+    };
+}
+
+function updateQuickPresetHighlight() {
+    document.querySelectorAll("#book-quick-presets .book-preset-chip").forEach(chip => {
+        chip.classList.toggle("active", chip.dataset.preset === bookState.activePreset);
+    });
+}
+
+function applyBookQuickPreset(presetId) {
+    const p = BOOK_QUICK_PRESETS[presetId];
+    if (!p) return;
+    bookState.activePreset = presetId;
+    bookState.activeTool = p.tool;
+    if (p.tool === "highlighter") {
+        bookState.highlighterColor = p.color;
+        bookState.highlighterSize = p.size;
+    } else {
+        bookState.penColor = p.color;
+        bookState.penSize = p.size;
+        if (p.penStyle) bookState.penStyle = p.penStyle;
+    }
+    bookState.activeColor = p.color;
+    bookState.strokeSize = p.size;
+
+    document.querySelectorAll(".book-tool-btn").forEach(b => b.classList.remove("active"));
+    const targetBtn = document.getElementById(`btn-tool-${p.tool}`);
+    if (targetBtn) targetBtn.classList.add("active");
+
+    closeBookInlineTextEditor(true);
+    clearBookSelectionUI();
+    updateBookViewportCursor(p.tool);
+    updateBookToolContextUI(p.tool);
+    updateQuickPresetHighlight();
+}
+
+// Smooth Ramer-Douglas-Peucker point simplification (~65-80% fewer saved points with smooth curves)
+function perpendicularPointDist(pt, lineStart, lineEnd) {
+    const dx = lineEnd.x - lineStart.x;
+    const dy = lineEnd.y - lineStart.y;
+    const magSq = dx * dx + dy * dy;
+    if (magSq === 0) return Math.hypot(pt.x - lineStart.x, pt.y - lineStart.y);
+    const t = Math.max(0, Math.min(1, ((pt.x - lineStart.x) * dx + (pt.y - lineStart.y) * dy) / magSq));
+    return Math.hypot(pt.x - (lineStart.x + t * dx), pt.y - (lineStart.y + t * dy));
+}
+
+function simplifyPointsRDP(points, epsilon = 0.65) {
+    if (!Array.isArray(points) || points.length <= 2) return points ? points.slice() : [];
+    const stack = [[0, points.length - 1]];
+    const keep = new Uint8Array(points.length);
+    keep[0] = 1;
+    keep[points.length - 1] = 1;
+
+    while (stack.length > 0) {
+        const [start, end] = stack.pop();
+        if (end - start <= 1) continue;
+        let maxDist = 0;
+        let maxIdx = -1;
+        for (let i = start + 1; i < end; i++) {
+            const d = perpendicularPointDist(points[i], points[start], points[end]);
+            if (d > maxDist) {
+                maxDist = d;
+                maxIdx = i;
+            }
+        }
+        if (maxDist > epsilon && maxIdx !== -1) {
+            keep[maxIdx] = 1;
+            stack.push([start, maxIdx], [maxIdx, end]);
+        }
+    }
+
+    const out = [];
+    for (let i = 0; i < points.length; i++) {
+        if (keep[i]) {
+            out.push({
+                x: Math.round(points[i].x * 2) / 2,
+                y: Math.round(points[i].y * 2) / 2
+            });
+        }
+    }
+    return out;
+}
+
+// Geometric Hold-to-Shape detector (straight line, circle/ellipse, rectangle)
+function detectGeometricShape(points) {
+    if (!Array.isArray(points) || points.length < 5) return null;
+    const first = points[0];
+    const last = points[points.length - 1];
+
+    let totalLen = 0;
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (let i = 0; i < points.length; i++) {
+        const pt = points[i];
+        if (pt.x < minX) minX = pt.x;
+        if (pt.y < minY) minY = pt.y;
+        if (pt.x > maxX) maxX = pt.x;
+        if (pt.y > maxY) maxY = pt.y;
+        if (i > 0) {
+            totalLen += Math.hypot(pt.x - points[i - 1].x, pt.y - points[i - 1].y);
+        }
+    }
+    if (totalLen < 28) return null;
+
+    const chord = Math.hypot(last.x - first.x, last.y - first.y);
+    const bboxW = maxX - minX;
+    const bboxH = maxY - minY;
+    const bboxArea = bboxW * bboxH;
+
+    // 1. Check straight line (open path with tiny perpendicular deviation)
+    if (chord > 24) {
+        let maxDev = 0;
+        for (let i = 1; i < points.length - 1; i++) {
+            const d = perpendicularPointDist(points[i], first, last);
+            if (d > maxDev) maxDev = d;
+        }
+        if (maxDev < Math.max(8, chord * 0.095) && totalLen < chord * 1.25) {
+            let x1 = first.x, y1 = first.y, x2 = last.x, y2 = last.y;
+            const angleDeg = Math.abs(Math.atan2(y2 - y1, x2 - x1) * 180 / Math.PI);
+            if (angleDeg < 7 || angleDeg > 173) {
+                const avgY = (y1 + y2) / 2;
+                y1 = avgY;
+                y2 = avgY;
+            } else if (Math.abs(angleDeg - 90) < 7) {
+                const avgX = (x1 + x2) / 2;
+                x1 = avgX;
+                x2 = avgX;
+            }
+            return { type: "line", x: x1, y: y1, toX: x2, toY: y2 };
+        }
+    }
+
+    // 2. Check closed shapes (circle/ellipse vs rectangle)
+    if (chord < totalLen * 0.34 && bboxW > 18 && bboxH > 18 && bboxArea > 320) {
+        // Compute polygon area via shoelace formula
+        let area2 = 0;
+        for (let i = 0; i < points.length; i++) {
+            const a = points[i];
+            const b = points[(i + 1) % points.length];
+            area2 += a.x * b.y - b.x * a.y;
+        }
+        const polyArea = Math.abs(area2) / 2;
+        const areaRatio = polyArea / bboxArea;
+
+        // Compute normalized radial variance around ellipse fit
+        const cx = (minX + maxX) / 2;
+        const cy = (minY + maxY) / 2;
+        const rx = bboxW / 2;
+        const ry = bboxH / 2;
+        let radialSum = 0;
+        const rList = [];
+        for (let i = 0; i < points.length; i++) {
+            const nx = (points[i].x - cx) / rx;
+            const ny = (points[i].y - cy) / ry;
+            const r = Math.hypot(nx, ny);
+            rList.push(r);
+            radialSum += r;
+        }
+        const rMean = radialSum / rList.length;
+        const rVar = rList.reduce((acc, r) => acc + (r - rMean) * (r - rMean), 0) / rList.length;
+        const rStd = Math.sqrt(rVar);
+
+        if (areaRatio > 0.855 || (rStd > 0.145 && areaRatio > 0.72)) {
+            return { type: "rectangle", x: minX, y: minY, width: bboxW, height: bboxH };
+        }
+        if (areaRatio >= 0.52 && rStd <= 0.19) {
+            return { type: "circle", x: minX, y: minY, width: bboxW, height: bboxH };
+        }
+    }
+    return null;
+}
+
+// Point-to-annotation hit testing for Smart Stroke Eraser & Select/Move Tool
+function hitTestAnnotation(ann, pt, tolerance = 12) {
+    if (!ann || !pt) return false;
+    if (ann.type === "sticker" || ann.type === "note") {
+        const b = getAnnotationBBox(ann);
+        return pt.x >= b.x - 4 && pt.x <= b.x + b.width + 4 && pt.y >= b.y - 4 && pt.y <= b.y + b.height + 4;
+    }
+    if (ann.type === "text") {
+        const b = getAnnotationBBox(ann);
+        return pt.x >= b.x - 6 && pt.x <= b.x + b.width + 6 && pt.y >= b.y - 6 && pt.y <= b.y + b.height + 6;
+    }
+    if (ann.type === "underline" || ann.type === "strikethrough") {
+        const yVal = ann.y || 0;
+        const x1 = ann.x || 0;
+        const x2 = ann.toX !== undefined ? ann.toX : x1;
+        return perpendicularPointDist(pt, { x: x1, y: yVal }, { x: x2, y: yVal }) <= tolerance + ((ann.size || 3) / 2);
+    }
+    if (ann.type === "line" || ann.type === "arrow") {
+        return perpendicularPointDist(
+            pt,
+            { x: ann.x || 0, y: ann.y || 0 },
+            { x: ann.toX !== undefined ? ann.toX : (ann.x || 0), y: ann.toY !== undefined ? ann.toY : (ann.y || 0) }
+        ) <= tolerance + ((ann.size || 3) / 2);
+    }
+    if (ann.type === "rectangle") {
+        const x1 = ann.x, y1 = ann.y;
+        const x2 = ann.x + (ann.width || 0), y2 = ann.y + (ann.height || 0);
+        const minX = Math.min(x1, x2), maxX = Math.max(x1, x2);
+        const minY = Math.min(y1, y2), maxY = Math.max(y1, y2);
+        const nearTop = perpendicularPointDist(pt, { x: minX, y: minY }, { x: maxX, y: minY }) <= tolerance;
+        const nearBottom = perpendicularPointDist(pt, { x: minX, y: maxY }, { x: maxX, y: maxY }) <= tolerance;
+        const nearLeft = perpendicularPointDist(pt, { x: minX, y: minY }, { x: minX, y: maxY }) <= tolerance;
+        const nearRight = perpendicularPointDist(pt, { x: maxX, y: minY }, { x: maxX, y: maxY }) <= tolerance;
+        return nearTop || nearBottom || nearLeft || nearRight;
+    }
+    if (ann.type === "circle") {
+        const rx = Math.max(4, Math.abs(ann.width || 0) / 2);
+        const ry = Math.max(4, Math.abs(ann.height || 0) / 2);
+        const cx = ann.x + (ann.width || 0) / 2;
+        const cy = ann.y + (ann.height || 0) / 2;
+        const normDist = Math.hypot((pt.x - cx) / rx, (pt.y - cy) / ry);
+        const avgR = (rx + ry) / 2;
+        const edgeErr = Math.abs(normDist - 1) * avgR;
+        return edgeErr <= tolerance + 3;
+    }
+    if (ann.points && ann.points.length > 0) {
+        const halfStroke = (ann.size || (ann.type === "highlighter" ? 18 : 3)) / 2;
+        const thresh = tolerance + halfStroke;
+        if (ann.points.length === 1) {
+            return Math.hypot(pt.x - ann.points[0].x, pt.y - ann.points[0].y) <= thresh;
+        }
+        for (let i = 1; i < ann.points.length; i++) {
+            if (perpendicularPointDist(pt, ann.points[i - 1], ann.points[i]) <= thresh) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+function translateAnnotation(ann, dx, dy) {
+    if (!ann) return;
+    if (Array.isArray(ann.points) && ann.points.length > 0) {
+        ann.points = ann.points.map(p => ({ x: p.x + dx, y: p.y + dy }));
+    }
+    if (ann.x !== undefined) ann.x += dx;
+    if (ann.y !== undefined) ann.y += dy;
+    if (ann.toX !== undefined) ann.toX += dx;
+    if (ann.toY !== undefined) ann.toY += dy;
+    if (ann.fromX !== undefined) ann.fromX += dx;
+    if (ann.fromY !== undefined) ann.fromY += dy;
+}
 
 function getBlankPagesStorageKey() {
     const email = (state.currentUser && state.currentUser.email) ? state.currentUser.email.trim().toLowerCase() : "anon";
@@ -16092,18 +16425,7 @@ function renderBlankScratchpadCanvas(blankInfo) {
     const displayWidth = Math.round(baseWidth * effectiveZoom);
     const displayHeight = Math.round(baseHeight * effectiveZoom);
 
-    stack.style.width = displayWidth + "px";
-    stack.style.height = displayHeight + "px";
-
-    pdfCanvas.width = displayWidth * dpr;
-    pdfCanvas.height = displayHeight * dpr;
-    pdfCanvas.style.width = displayWidth + "px";
-    pdfCanvas.style.height = displayHeight + "px";
-
-    animCanvas.width = displayWidth * dpr;
-    animCanvas.height = displayHeight * dpr;
-    animCanvas.style.width = displayWidth + "px";
-    animCanvas.style.height = displayHeight + "px";
+    syncBookOverlayCanvasSizes(Math.round(displayWidth * dpr), Math.round(displayHeight * dpr), displayWidth, displayHeight);
 
     const ctx = pdfCanvas.getContext("2d");
     ctx.save();
@@ -16200,33 +16522,192 @@ function renderBlankScratchpadCanvas(blankInfo) {
     ctx.restore();
 }
 
-function updateStrokeSizeButtons(tool) {
+function updateBookToolContextUI(tool) {
+    const paletteEl = document.getElementById("book-color-palette");
+    const suboptEl = document.getElementById("book-tool-suboptions");
+    const pickerEl = document.getElementById("book-custom-color-picker");
     const container = document.getElementById("book-stroke-size-container");
-    if (!container) return;
 
-    const isHighlighter = tool === "highlighter";
-    const sizes = isHighlighter ? [12, 18, 24, 32] : [1, 2, 3, 5];
-    const currentSize = isHighlighter ? (bookState.highlighterSize || 18) : (bookState.penSize || 2);
+    const activePaletteKey = tool === "highlighter" ? "highlighter" : (tool === "laser" ? "laser" : "ink");
+    const activeToolColor = getBookToolColor(tool);
+    bookState.activeColor = activeToolColor;
+
+    // 1. Render context-aware color dots (independent colors per tool!)
+    if (paletteEl) {
+        const list = BOOK_TOOL_PALETTES[activePaletteKey] || BOOK_TOOL_PALETTES.ink;
+        paletteEl.style.display = (tool === "eraser" || tool === "pan" || tool === "select") ? "none" : "flex";
+        paletteEl.innerHTML = "";
+        list.forEach(item => {
+            const dot = document.createElement("button");
+            dot.type = "button";
+            const isActive = item.color.toLowerCase() === activeToolColor.toLowerCase();
+            dot.className = "color-dot" + (isActive ? " active" : "");
+            dot.dataset.color = item.color;
+            dot.title = item.title;
+            dot.style.cssText = `background: ${item.color}; width: 20px; height: 20px; border-radius: 50%; border: ${isActive ? "2px solid white" : "1px solid rgba(148,163,184,0.65)"}; cursor: pointer;`;
+            dot.onclick = () => {
+                paletteEl.querySelectorAll(".color-dot").forEach(d => d.classList.remove("active"));
+                dot.classList.add("active");
+                setBookToolColor(item.color, bookState.activeTool);
+                if (pickerEl) pickerEl.value = item.color;
+            };
+            paletteEl.appendChild(dot);
+        });
+    }
+    if (pickerEl) {
+        pickerEl.style.display = (tool === "eraser" || tool === "pan" || tool === "select") ? "none" : "inline-block";
+        try { pickerEl.value = activeToolColor; } catch (e) {}
+    }
+
+    // 2. Render tool-specific sub-options pills
+    if (suboptEl) {
+        suboptEl.innerHTML = "";
+        const makePill = (label, iconHtml, isActive, onClick, title = "") => {
+            const b = document.createElement("button");
+            b.type = "button";
+            b.className = "book-subopt-pill" + (isActive ? " active" : "");
+            b.innerHTML = `${iconHtml}${label}`;
+            if (title) b.title = title;
+            b.onclick = onClick;
+            return b;
+        };
+
+        if (tool === "pen") {
+            suboptEl.appendChild(makePill("عادي", "", (bookState.penStyle || "ballpoint") === "ballpoint", () => {
+                bookState.penStyle = "ballpoint";
+                updateBookToolContextUI("pen");
+            }, "قلم حبر جاف ثابت السمك"));
+            suboptEl.appendChild(makePill("حبر ناعم", "", bookState.penStyle === "fountain", () => {
+                bookState.penStyle = "fountain";
+                updateBookToolContextUI("pen");
+            }, "قلم حبر متغير السمك حسب الضغط والسرعة"));
+        } else if (tool === "highlighter") {
+            suboptEl.appendChild(makePill(
+                "خط مستقيم",
+                `<i class="fa-solid fa-ruler-horizontal"></i> `,
+                bookState.highlighterStraightSnap !== false,
+                () => {
+                    bookState.highlighterStraightSnap = !(bookState.highlighterStraightSnap !== false);
+                    updateBookToolContextUI("highlighter");
+                },
+                "تعديل التظليل الأفقي تلقائياً لخط مستقيم نظيف"
+            ));
+            const curOp = Number(bookState.highlighterOpacity || 0.60);
+            suboptEl.appendChild(makePill(
+                "فوسفوري",
+                "",
+                curOp >= 0.54,
+                () => {
+                    bookState.highlighterOpacity = 0.60;
+                    updateBookToolContextUI("highlighter");
+                },
+                "ألوان فوسفورية زاهية وواضحة"
+            ));
+            suboptEl.appendChild(makePill(
+                "هادئ",
+                "",
+                curOp < 0.54,
+                () => {
+                    bookState.highlighterOpacity = 0.44;
+                    updateBookToolContextUI("highlighter");
+                },
+                "درجة تظليل متوسطة وهادئة"
+            ));
+        } else if (tool === "laser") {
+            suboptEl.appendChild(makePill("شعاع بذيل", "", (bookState.laserMode || "trail") === "trail", () => {
+                bookState.laserMode = "trail";
+                updateBookToolContextUI("laser");
+            }, "خط ليزر متوهج يتلاشى بسلاسة"));
+            suboptEl.appendChild(makePill("نقطة", "", bookState.laserMode === "dot", () => {
+                bookState.laserMode = "dot";
+                updateBookToolContextUI("laser");
+            }, "مؤشر نقطة ليزر مركّز"));
+        } else if (tool === "eraser") {
+            suboptEl.appendChild(makePill("مسح الخط", "", (bookState.eraserMode || "stroke") === "stroke", () => {
+                bookState.eraserMode = "stroke";
+                updateBookToolContextUI("eraser");
+            }, "لمسة واحدة تحذف الخط بالكامل وتقلل الحجم"));
+            suboptEl.appendChild(makePill("جزئي", "", bookState.eraserMode === "area", () => {
+                bookState.eraserMode = "area";
+                updateBookToolContextUI("eraser");
+            }, "مسح جزئي لمساحة محددة"));
+        } else if (tool === "shape") {
+            const shapes = [
+                { id: "arrow", icon: "fa-arrow-right-long", label: "سهم" },
+                { id: "rectangle", icon: "fa-regular fa-square", label: "مربع" },
+                { id: "circle", icon: "fa-regular fa-circle", label: "دائرة" },
+                { id: "line", icon: "fa-minus", label: "خط" }
+            ];
+            shapes.forEach(s => {
+                const iconClass = s.icon.includes(" ") ? s.icon : `fa-solid ${s.icon}`;
+                suboptEl.appendChild(makePill(s.label, `<i class="${iconClass}"></i> `, (bookState.shapeType || "arrow") === s.id, () => {
+                    bookState.shapeType = s.id;
+                    updateBookToolContextUI("shape");
+                }));
+            });
+        }
+    }
+
+    // 3. Render size buttons tailored to active tool
+    if (!container) return;
+    let sizes = [1.5, 2.5, 4, 6];
+    let currentSize = bookState.penSize || 2.5;
+    let unit = "px";
+    let showSizes = true;
+
+    if (tool === "highlighter") {
+        sizes = [14, 20, 28, 36];
+        currentSize = bookState.highlighterSize || 20;
+    } else if (tool === "eraser") {
+        sizes = [14, 22, 34];
+        currentSize = bookState.eraserSize || 22;
+    } else if (tool === "text") {
+        sizes = [14, 17, 21, 26];
+        currentSize = bookState.textFontSize || 17;
+    } else if (tool === "shape") {
+        sizes = [2, 3, 4.5, 6];
+        currentSize = bookState.shapeSize || 2.5;
+    } else if (tool === "underline") {
+        sizes = [2, 3, 4.5];
+        currentSize = bookState.strokeSize || 3;
+    } else if (tool === "pan" || tool === "select" || tool === "laser") {
+        showSizes = false;
+    }
 
     container.innerHTML = "";
+    container.style.display = showSizes ? "flex" : "none";
+    if (!showSizes) return;
+
     sizes.forEach(size => {
         const btn = document.createElement("button");
-        btn.className = "pen-size-btn" + (size === currentSize ? " active" : "");
+        btn.type = "button";
+        btn.className = "pen-size-btn" + (Number(size) === Number(currentSize) ? " active" : "");
         btn.dataset.size = size;
-        btn.innerText = `${size}px`;
+        btn.innerText = `${size}${unit}`;
         btn.onclick = () => {
             container.querySelectorAll(".pen-size-btn").forEach(b => b.classList.remove("active"));
             btn.classList.add("active");
-            if (isHighlighter) {
+            if (tool === "highlighter") {
                 bookState.highlighterSize = size;
-                bookState.strokeSize = size;
+            } else if (tool === "eraser") {
+                bookState.eraserSize = size;
+            } else if (tool === "text") {
+                bookState.textFontSize = size;
+            } else if (tool === "shape") {
+                bookState.shapeSize = size;
             } else {
                 bookState.penSize = size;
-                bookState.strokeSize = size;
             }
+            bookState.strokeSize = size;
+            bookState.activePreset = null;
+            updateQuickPresetHighlight();
         };
         container.appendChild(btn);
     });
+}
+
+function updateStrokeSizeButtons(tool) {
+    updateBookToolContextUI(tool);
 }
 
 // ================= CANVAS ANNOTATOR HISTORY & UNDO / REDO ENGINE =================
@@ -16256,9 +16737,9 @@ function undoBookPageAction() {
     bookState.historyStack[page].redo.push(currentAnn);
     const prevState = bookState.historyStack[page].undo.pop();
     bookState.annotations[page] = prevState || [];
-    bookState.selectedAnnotationIndex = null;
+    clearBookSelectionUI();
     saveBookPageAnnotationToCloud(page);
-    redrawBookCanvas();
+    redrawCurrentPageAnnotations();
     showToast("Undo", `Reverted last change on Page ${page}`, "info");
 }
 window.undoBookPageAction = undoBookPageAction;
@@ -16274,9 +16755,9 @@ function redoBookPageAction() {
     bookState.historyStack[page].undo.push(currentAnn);
     const nextState = bookState.historyStack[page].redo.pop();
     bookState.annotations[page] = nextState || [];
-    bookState.selectedAnnotationIndex = null;
+    clearBookSelectionUI();
     saveBookPageAnnotationToCloud(page);
-    redrawBookCanvas();
+    redrawCurrentPageAnnotations();
     showToast("Redo", `Redid last action on Page ${page}`, "info");
 }
 window.redoBookPageAction = redoBookPageAction;
@@ -17399,26 +17880,33 @@ function initAddBookModalForm() {
     }
 }
 
-// Annotation compact compression & decompression helpers (saves ~60%+ database space and traffic)
+// Annotation compact compression & decompression helpers (saves ~70-80% DB space & preserves stroke sizes/shapes!)
 function compressAnnotations(annotations) {
     if (!annotations || !Array.isArray(annotations)) return annotations;
     return annotations.map(ann => {
         const compressed = { t: ann.type };
         if (ann.color !== undefined) compressed.c = ann.color;
-        if (ann.width !== undefined) compressed.w = ann.width;
-        if (ann.height !== undefined) compressed.h = ann.height;
-        if (ann.x !== undefined) compressed.x = ann.x;
-        if (ann.y !== undefined) compressed.y = ann.y;
+        if (ann.size !== undefined) compressed.s = Math.round(ann.size * 10) / 10;
+        if (ann.width !== undefined) compressed.w = Math.round(ann.width * 10) / 10;
+        if (ann.height !== undefined) compressed.h = Math.round(ann.height * 10) / 10;
+        if (ann.x !== undefined) compressed.x = Math.round(ann.x * 2) / 2;
+        if (ann.y !== undefined) compressed.y = Math.round(ann.y * 2) / 2;
+        if (ann.toX !== undefined) compressed.tx2 = Math.round(ann.toX * 2) / 2;
+        if (ann.toY !== undefined) compressed.ty2 = Math.round(ann.toY * 2) / 2;
         if (ann.text !== undefined) compressed.tx = ann.text;
         if (ann.note !== undefined) compressed.n = ann.note;
         if (ann.badgeType !== undefined) compressed.b = ann.badgeType;
         if (ann.fontSize !== undefined) compressed.fs = ann.fontSize;
         if (ann.opacity !== undefined) compressed.o = ann.opacity;
-        
+        if (ann.penStyle !== undefined && ann.penStyle !== "ballpoint") compressed.ps = ann.penStyle;
+        if (ann.widths && Array.isArray(ann.widths) && ann.widths.length > 0) {
+            compressed.ws = ann.widths.map(wv => Math.round(wv * 10));
+        }
+
         if (ann.points && Array.isArray(ann.points)) {
             const flat = [];
             ann.points.forEach(pt => {
-                flat.push(Math.round(pt.x), Math.round(pt.y));
+                flat.push(Math.round(pt.x * 2) / 2, Math.round(pt.y * 2) / 2);
             });
             compressed.p = flat;
         }
@@ -17432,20 +17920,27 @@ function decompressAnnotations(compressed) {
         const decompressed = {};
         if (ann.t !== undefined) decompressed.type = ann.t;
         if (ann.c !== undefined) decompressed.color = ann.c;
+        if (ann.s !== undefined) decompressed.size = ann.s;
         if (ann.w !== undefined) decompressed.width = ann.w;
         if (ann.h !== undefined) decompressed.height = ann.h;
         if (ann.x !== undefined) decompressed.x = ann.x;
         if (ann.y !== undefined) decompressed.y = ann.y;
+        if (ann.tx2 !== undefined) decompressed.toX = ann.tx2;
+        if (ann.ty2 !== undefined) decompressed.toY = ann.ty2;
         if (ann.tx !== undefined) decompressed.text = ann.tx;
         if (ann.n !== undefined) decompressed.note = ann.n;
         if (ann.b !== undefined) decompressed.badgeType = ann.b;
         if (ann.fs !== undefined) decompressed.fontSize = ann.fs;
         if (ann.o !== undefined) decompressed.opacity = ann.o;
-        
+        if (ann.ps !== undefined) decompressed.penStyle = ann.ps;
+        if (ann.ws && Array.isArray(ann.ws)) {
+            decompressed.widths = ann.ws.map(wv => wv / 10);
+        }
+
         if (ann.p && Array.isArray(ann.p)) {
             const pts = [];
             for (let i = 0; i < ann.p.length; i += 2) {
-                pts.push({ x: ann.p[i], y: ann.p[i+1] });
+                pts.push({ x: ann.p[i], y: ann.p[i + 1] });
             }
             decompressed.points = pts;
         }
@@ -17843,7 +18338,7 @@ function bindBookToolbarEvents() {
         };
     }
 
-    // Tool Selection & Custom SVG Cursor Updating
+    // Tool Selection, Context Palette & Custom SVG Cursor Updating
     document.querySelectorAll(".book-tool-btn").forEach(btn => {
         if (!btn.dataset.bound) {
             btn.dataset.bound = "true";
@@ -17853,31 +18348,56 @@ function bindBookToolbarEvents() {
 
                 const toolId = btn.id.replace("btn-tool-", "");
                 bookState.activeTool = toolId;
+                bookState.activePreset = null;
+                closeBookInlineTextEditor(true);
+                if (toolId !== "select") clearBookSelectionUI();
                 console.log("[BookTools] Active tool set to:", toolId);
                 updateBookViewportCursor(toolId);
-                updateStrokeSizeButtons(toolId);
+                updateBookToolContextUI(toolId);
+                updateQuickPresetHighlight();
+                clearBookLiveCanvas();
             };
         }
     });
 
-    document.querySelectorAll(".color-dot").forEach(dot => {
-        if (!dot.dataset.bound) {
-            dot.dataset.bound = "true";
-            dot.onclick = () => {
-                document.querySelectorAll(".color-dot").forEach(d => d.classList.remove("active"));
-                dot.classList.add("active");
-                bookState.activeColor = dot.dataset.color || "#2563eb";
+    // Quick 1-Tap Presets Binding
+    document.querySelectorAll("#book-quick-presets .book-preset-chip").forEach(chip => {
+        if (!chip.dataset.bound) {
+            chip.dataset.bound = "true";
+            chip.onclick = () => {
+                applyBookQuickPreset(chip.dataset.preset);
             };
         }
     });
+
+    // Tablet Palm Rejection / Stylus-Only Mode Toggle
+    const btnStylusOnly = document.getElementById("btn-book-stylus-only");
+    if (btnStylusOnly && !btnStylusOnly.dataset.bound) {
+        btnStylusOnly.dataset.bound = "true";
+        btnStylusOnly.classList.toggle("active", Boolean(bookState.stylusOnly));
+        btnStylusOnly.onclick = () => {
+            bookState.stylusOnly = !bookState.stylusOnly;
+            btnStylusOnly.classList.toggle("active", bookState.stylusOnly);
+            showToast(
+                bookState.stylusOnly ? "وضع القلم فقط مفعّل" : "تم إلغاء وضع القلم فقط",
+                bookState.stylusOnly
+                    ? "الآن القلم فقط يكتب واللمس باليد يحرّك الصفحة."
+                    : "يمكنك الآن الكتابة باللمس أو القلم.",
+                "info"
+            );
+        };
+    }
 
     if (colorPicker && !colorPicker.dataset.bound) {
         colorPicker.dataset.bound = "true";
         colorPicker.oninput = () => {
-            bookState.activeColor = colorPicker.value;
-            document.querySelectorAll(".color-dot").forEach(d => d.classList.remove("active"));
+            setBookToolColor(colorPicker.value, bookState.activeTool);
+            document.querySelectorAll("#book-color-palette .color-dot").forEach(d => d.classList.remove("active"));
         };
     }
+
+    // Ensure initial cursor & touch-action match active tool
+    updateBookViewportCursor(bookState.activeTool || "pan");
 
     // Virtual Ruler Toggle
     if (btnRuler && !btnRuler.dataset.bound) {
@@ -18005,8 +18525,9 @@ function bindBookToolbarEvents() {
             if (bookState.annotations[page] && bookState.annotations[page].length > 0) {
                 saveHistoryState(page);
                 bookState.annotations[page] = [];
+                clearBookSelectionUI();
                 saveBookPageAnnotationToCloud(page);
-                redrawBookCanvas();
+                redrawCurrentPageAnnotations();
                 showToast("Canvas Cleared", `Cleared all annotations on page ${page}`, "info");
             }
         };
@@ -18056,34 +18577,54 @@ function updateBookmarkIcon() {
     }
 }
 
-// Canvas Drawing & Fading Laser Pointer Trail Engine
+// Pro Presentation Laser & Live Overlay Canvas Engine (0% Idle CPU — Zero Full-Page Redraws!)
 let isDrawingShape = false;
 let startX = 0;
 let startY = 0;
 let laserDots = []; // [ { x, y, time } ]
 let laserAnimFrame = null;
 
+function clearBookLiveCanvas() {
+    const liveCanvas = document.getElementById("book-live-canvas");
+    if (!liveCanvas) return;
+    const ctx = liveCanvas.getContext("2d");
+    ctx.clearRect(0, 0, liveCanvas.width, liveCanvas.height);
+}
+
 function initLaserTrailLoop() {
+    // On-demand loop only: starts when laserDots exist, stops completely when idle (0% CPU!)
+    if (laserDots.length > 0) ensureLaserLoopRunning();
+}
+
+function ensureLaserLoopRunning() {
     if (laserAnimFrame) return;
-    const loop = () => {
-        if (state.activeView === "hawari-book" && laserDots.length > 0) {
-            renderLaserTrailDots();
+    const tick = () => {
+        if (state.activeView !== "hawari-book" || laserDots.length === 0) {
+            clearBookLiveCanvas();
+            laserAnimFrame = null;
+            return;
         }
-        laserAnimFrame = requestAnimationFrame(loop);
+        renderLaserTrailDots();
+        if (laserDots.length > 0) {
+            laserAnimFrame = requestAnimationFrame(tick);
+        } else {
+            laserAnimFrame = null;
+        }
     };
-    laserAnimFrame = requestAnimationFrame(loop);
+    laserAnimFrame = requestAnimationFrame(tick);
 }
 
 function renderLaserTrailDots() {
-    const animCanvas = document.getElementById("book-annotation-canvas");
-    if (!animCanvas) return;
-    const ctx = animCanvas.getContext("2d");
-    const now = Date.now();
+    const liveCanvas = document.getElementById("book-live-canvas");
+    if (!liveCanvas) return;
+    const ctx = liveCanvas.getContext("2d");
+    const now = performance.now();
+    const isDotMode = bookState.laserMode === "dot";
+    const ttl = isDotMode ? 260 : 850;
+    const baseHex = bookState.laserColor || "#ef4444";
 
-    laserDots = laserDots.filter(d => now - d.time < 1500);
-
-    redrawCurrentPageAnnotations();
-
+    laserDots = laserDots.filter(d => now - d.time < ttl);
+    ctx.clearRect(0, 0, liveCanvas.width, liveCanvas.height);
     if (laserDots.length === 0) return;
 
     const dpr = window.devicePixelRatio || 1.5;
@@ -18091,22 +18632,71 @@ function renderLaserTrailDots() {
 
     ctx.save();
     ctx.scale(renderScale, renderScale);
-    laserDots.forEach(d => {
-        const age = now - d.time;
-        const opacity = Math.max(0, 1 - age / 1500);
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
 
+    // Draw smooth tapered glowing ribbon in trail mode
+    if (!isDotMode && laserDots.length >= 2) {
+        for (let i = 1; i < laserDots.length; i++) {
+            const p0 = laserDots[i - 1];
+            const p1 = laserDots[i];
+            const dist = Math.hypot(p1.x - p0.x, p1.y - p0.y);
+            if (dist > 180) continue; // skip pen lifts between separate gestures
+            const age = now - p1.time;
+            const life = Math.max(0, 1 - age / ttl);
+            if (life <= 0.01) continue;
+
+            const outerWidth = 2 + 8.5 * life;
+            const innerWidth = 0.8 + 3.2 * life;
+
+            ctx.beginPath();
+            ctx.moveTo(p0.x, p0.y);
+            ctx.lineTo(p1.x, p1.y);
+            ctx.strokeStyle = baseHex;
+            ctx.globalAlpha = life * 0.45;
+            ctx.lineWidth = outerWidth;
+            ctx.shadowColor = baseHex;
+            ctx.shadowBlur = 14 * life;
+            ctx.stroke();
+
+            ctx.beginPath();
+            ctx.moveTo(p0.x, p0.y);
+            ctx.lineTo(p1.x, p1.y);
+            ctx.strokeStyle = "#ffffff";
+            ctx.globalAlpha = life * 0.92;
+            ctx.lineWidth = innerWidth;
+            ctx.shadowBlur = 4 * life;
+            ctx.stroke();
+        }
+    }
+
+    // Crisp glowing laser tip head at newest point
+    const head = laserDots[laserDots.length - 1];
+    const headLife = Math.max(0, 1 - (now - head.time) / ttl);
+    if (headLife > 0.05) {
+        ctx.globalAlpha = headLife * 0.45;
+        ctx.fillStyle = baseHex;
+        ctx.shadowColor = baseHex;
+        ctx.shadowBlur = 18;
         ctx.beginPath();
-        ctx.arc(d.x, d.y, 8 * opacity, 0, 2 * Math.PI);
-        ctx.fillStyle = `rgba(239, 68, 68, ${opacity * 0.9})`;
-        ctx.shadowColor = "#ef4444";
-        ctx.shadowBlur = 10 * opacity;
+        ctx.arc(head.x, head.y, isDotMode ? 11 : 9, 0, Math.PI * 2);
         ctx.fill();
 
+        ctx.globalAlpha = headLife;
+        ctx.fillStyle = baseHex;
+        ctx.shadowBlur = 8;
         ctx.beginPath();
-        ctx.arc(d.x, d.y, 3 * opacity, 0, 2 * Math.PI);
-        ctx.fillStyle = `rgba(255, 255, 255, ${opacity})`;
+        ctx.arc(head.x, head.y, isDotMode ? 6 : 5, 0, Math.PI * 2);
         ctx.fill();
-    });
+
+        ctx.globalAlpha = headLife;
+        ctx.fillStyle = "#ffffff";
+        ctx.shadowBlur = 0;
+        ctx.beginPath();
+        ctx.arc(head.x, head.y, isDotMode ? 2.6 : 2.2, 0, Math.PI * 2);
+        ctx.fill();
+    }
+
     ctx.restore();
 }
 
@@ -18142,21 +18732,30 @@ async function deleteAdminBookPdfFile() {
 
 
 
-// Custom SVG Cursor Switcher
+// Custom SVG Cursor Switcher & Smart touch-action Toggle
 function updateBookViewportCursor(toolId) {
     const viewport = document.getElementById("book-canvas-viewport");
+    const animCanvas = document.getElementById("book-annotation-canvas");
+    if (animCanvas) {
+        if (toolId === "pan" || toolId === "select") {
+            animCanvas.style.touchAction = toolId === "pan" ? "pan-x pan-y pinch-zoom" : "none";
+        } else {
+            animCanvas.style.touchAction = "none";
+        }
+    }
     if (!viewport) return;
 
     const cursorClasses = [
         "book-cursor-grab", "book-cursor-grabbing", "book-cursor-pen",
         "book-cursor-highlighter", "book-cursor-text", "book-cursor-eraser",
-        "book-cursor-laser", "book-cursor-ruler", "book-cursor-crosshair"
+        "book-cursor-laser", "book-cursor-ruler", "book-cursor-crosshair",
+        "book-cursor-select", "book-cursor-move"
     ];
     cursorClasses.forEach(cls => viewport.classList.remove(cls));
 
     const cursorMap = {
         pan: "book-cursor-grab",
-        select: "book-cursor-grab",
+        select: "book-cursor-select",
         lasso: "book-cursor-crosshair",
         pen: "book-cursor-pen",
         highlighter: "book-cursor-highlighter",
@@ -18164,10 +18763,12 @@ function updateBookViewportCursor(toolId) {
         eraser: "book-cursor-eraser",
         laser: "book-cursor-laser",
         ruler: "book-cursor-ruler",
+        shape: "book-cursor-crosshair",
         circle: "book-cursor-crosshair",
         rectangle: "book-cursor-crosshair",
         arrow: "book-cursor-crosshair",
         line: "book-cursor-crosshair",
+        underline: "book-cursor-crosshair",
         triangle: "book-cursor-crosshair"
     };
 
@@ -18351,29 +18952,31 @@ function initBookKeyboardShortcuts() {
 
     window.addEventListener("keydown", (e) => {
         if (state.activeView !== "hawari-book") return;
-        if (["INPUT", "TEXTAREA"].includes(document.activeElement.tagName)) return;
+        const tag = document.activeElement ? document.activeElement.tagName : "";
+        if (["INPUT", "TEXTAREA", "SELECT"].includes(tag)) return;
 
         const key = e.key ? e.key.toLowerCase() : "";
-
-        if (key === "p") {
-            const btn = document.getElementById("btn-tool-pen");
-            if (btn) btn.click();
-        } else if (key === "h") {
-            const btn = document.getElementById("btn-tool-highlighter");
-            if (btn) btn.click();
-        } else if (key === "u") {
-            const btn = document.getElementById("btn-tool-underline");
-            if (btn) btn.click();
-        } else if (key === "e") {
-            const btn = document.getElementById("btn-tool-eraser");
-            if (btn) btn.click();
-        } else if (key === "l") {
-            const btn = document.getElementById("btn-tool-laser");
-            if (btn) btn.click();
-        } else if (key === "m") {
-            const btn = document.getElementById("btn-tool-pan");
-            if (btn) btn.click();
+        if (key === "delete" || key === "backspace") {
+            if (bookState.selectedAnnotationIndex !== null && bookState.selectedAnnotationIndex !== undefined) {
+                e.preventDefault();
+                deleteSelectedAnnotation();
+            }
+            return;
         }
+        const clickTool = (id) => {
+            const btn = document.getElementById(id);
+            if (btn) btn.click();
+        };
+
+        if (key === "p") clickTool("btn-tool-pen");
+        else if (key === "h") clickTool("btn-tool-highlighter");
+        else if (key === "u") clickTool("btn-tool-underline");
+        else if (key === "e") clickTool("btn-tool-eraser");
+        else if (key === "l") clickTool("btn-tool-laser");
+        else if (key === "m") clickTool("btn-tool-pan");
+        else if (key === "v") clickTool("btn-tool-select");
+        else if (key === "t") clickTool("btn-tool-text");
+        else if (key === "s") clickTool("btn-tool-shape");
     });
 }
 
@@ -18415,14 +19018,247 @@ function deleteSelectedAnnotation() {
     const page = bookState.currentPage;
     const selectedIdx = bookState.selectedAnnotationIndex;
     const annList = bookState.annotations[page];
-    if (annList && selectedIdx !== undefined && annList[selectedIdx]) {
+    if (annList && selectedIdx !== null && selectedIdx !== undefined && annList[selectedIdx]) {
         saveHistoryState(page);
         annList.splice(selectedIdx, 1);
-        bookState.selectedAnnotationIndex = null;
+        clearBookSelectionUI();
         saveBookPageAnnotationToCloud(page);
-        redrawBookCanvas();
+        redrawCurrentPageAnnotations();
         showToast("Deleted", "Deleted selected annotation.", "info");
     }
+}
+
+// ================= DIRECT INLINE TEXT EDITOR & SELECTION TOOLBAR =================
+let _activeInlineTextEditor = null;
+
+function clearBookSelectionUI() {
+    bookState.selectedAnnotationIndex = null;
+    const layer = document.getElementById("book-inline-text-layer");
+    if (layer) {
+        const tb = layer.querySelector(".book-selection-toolbar");
+        if (tb) tb.remove();
+    }
+    if (laserDots.length === 0) clearBookLiveCanvas();
+}
+
+function renderBookSelectionUI() {
+    const layer = document.getElementById("book-inline-text-layer");
+    const liveCanvas = document.getElementById("book-live-canvas");
+    if (!layer || !liveCanvas) return;
+
+    const oldTb = layer.querySelector(".book-selection-toolbar");
+    if (oldTb) oldTb.remove();
+
+    const idx = bookState.selectedAnnotationIndex;
+    const annList = bookState.annotations[bookState.currentPage] || [];
+    if (idx === null || idx === undefined || !annList[idx]) {
+        if (laserDots.length === 0) clearBookLiveCanvas();
+        return;
+    }
+
+    const ann = annList[idx];
+    const bounds = getAnnotationBBox(ann);
+    const zoom = bookState.zoom || 1.0;
+    const dpr = window.devicePixelRatio || 1.5;
+
+    // Draw crisp selection dashed box + corner handles on #book-live-canvas
+    const lctx = liveCanvas.getContext("2d");
+    lctx.clearRect(0, 0, liveCanvas.width, liveCanvas.height);
+    lctx.save();
+    lctx.scale(zoom * dpr, zoom * dpr);
+    drawSelectionBox(lctx, bounds);
+    // Corner handles
+    const handles = [
+        [bounds.x - 4, bounds.y - 4],
+        [bounds.x + bounds.width + 4, bounds.y - 4],
+        [bounds.x - 4, bounds.y + bounds.height + 4],
+        [bounds.x + bounds.width + 4, bounds.y + bounds.height + 4]
+    ];
+    handles.forEach(([hx, hy]) => {
+        lctx.fillStyle = "#ffffff";
+        lctx.strokeStyle = "#2563eb";
+        lctx.lineWidth = 1.6;
+        lctx.beginPath();
+        lctx.arc(hx, hy, 4, 0, Math.PI * 2);
+        lctx.fill();
+        lctx.stroke();
+    });
+    lctx.restore();
+
+    // Floating compact action toolbar positioned cleanly above or below selection
+    const tb = document.createElement("div");
+    tb.className = "book-selection-toolbar";
+    const cssTop = Math.max(6, bounds.y * zoom - 44);
+    const cssLeft = Math.max(6, Math.min(layer.clientWidth - 210, bounds.x * zoom));
+    tb.style.top = `${cssTop}px`;
+    tb.style.left = `${cssLeft}px`;
+
+    const colorOpts = ann.type === "highlighter"
+        ? ["#ffea00", "#00e676", "#ff3d8b", "#00b8ff", "#ff7300"]
+        : ["#2563eb", "#0f172a", "#dc2626", "#059669"];
+    colorOpts.forEach(hex => {
+        const dot = document.createElement("button");
+        dot.type = "button";
+        dot.className = "sel-color-dot";
+        dot.style.background = hex;
+        dot.title = "تغيير اللون";
+        dot.onclick = (ev) => {
+            ev.stopPropagation();
+            saveHistoryState(bookState.currentPage);
+            ann.color = hex;
+            saveBookPageAnnotationToCloud(bookState.currentPage);
+            redrawCurrentPageAnnotations();
+        };
+        tb.appendChild(dot);
+    });
+
+    const sep = document.createElement("span");
+    sep.className = "sel-sep";
+    tb.appendChild(sep);
+
+    if (ann.type === "text" || ann.type === "note" || ann.type === "sticker") {
+        const editBtn = document.createElement("button");
+        editBtn.type = "button";
+        editBtn.innerHTML = `<i class="fa-solid fa-pen"></i>`;
+        editBtn.title = "تعديل النص";
+        editBtn.onclick = (ev) => {
+            ev.stopPropagation();
+            openBookInlineTextEditor({ existingIndex: idx, x: ann.x || 80, y: ann.y || 80 });
+        };
+        tb.appendChild(editBtn);
+    }
+
+    const dupBtn = document.createElement("button");
+    dupBtn.type = "button";
+    dupBtn.innerHTML = `<i class="fa-regular fa-copy"></i>`;
+    dupBtn.title = "تكرار";
+    dupBtn.onclick = (ev) => {
+        ev.stopPropagation();
+        duplicateSelectedAnnotation();
+    };
+    tb.appendChild(dupBtn);
+
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "btn-sel-delete";
+    delBtn.innerHTML = `<i class="fa-solid fa-trash-can"></i>`;
+    delBtn.title = "حذف";
+    delBtn.onclick = (ev) => {
+        ev.stopPropagation();
+        deleteSelectedAnnotation();
+    };
+    tb.appendChild(delBtn);
+
+    layer.appendChild(tb);
+}
+
+function closeBookInlineTextEditor(commit = false) {
+    if (!_activeInlineTextEditor) return;
+    const ed = _activeInlineTextEditor;
+    _activeInlineTextEditor = null;
+
+    const val = ed.textarea.value.trim();
+    if (commit) {
+        const page = ed.page;
+        if (!bookState.annotations[page]) bookState.annotations[page] = [];
+        if (ed.existingIndex !== null && ed.existingIndex !== undefined && bookState.annotations[page][ed.existingIndex]) {
+            const target = bookState.annotations[page][ed.existingIndex];
+            const prevVal = target.type === "sticker" ? (target.note || "") : (target.text || "");
+            if (val !== prevVal) {
+                saveHistoryState(page);
+                if (target.type === "sticker") target.note = val || "";
+                else target.text = val || "";
+                saveBookPageAnnotationToCloud(page);
+            }
+        } else if (val.length > 0) {
+            saveHistoryState(page);
+            bookState.annotations[page].push({
+                type: "text",
+                text: val,
+                x: ed.x,
+                y: ed.y,
+                color: getBookToolColor("text"),
+                size: bookState.textFontSize || 17
+            });
+            saveBookPageAnnotationToCloud(page);
+        }
+    }
+
+    ed.wrapper.remove();
+    redrawCurrentPageAnnotations();
+}
+
+function openBookInlineTextEditor({ x, y, existingIndex = null }) {
+    closeBookInlineTextEditor(true);
+    const layer = document.getElementById("book-inline-text-layer");
+    if (!layer) return;
+
+    const page = bookState.currentPage;
+    const existing = (existingIndex !== null && bookState.annotations[page]) ? bookState.annotations[page][existingIndex] : null;
+    const zoom = bookState.zoom || 1.0;
+
+    const initialText = existing ? (existing.type === "sticker" ? (existing.note || "") : (existing.text || "")) : "";
+    const fontSize = (existing && existing.size) ? existing.size : (bookState.textFontSize || 17);
+    const color = (existing && existing.color && existing.type === "text") ? existing.color : getBookToolColor("text");
+
+    const wrapper = document.createElement("div");
+    wrapper.className = "book-inline-text-editor";
+    const cssLeft = Math.max(8, Math.min(Math.max(8, layer.clientWidth - 200), x * zoom));
+    const cssTop = Math.max(8, Math.min(Math.max(8, layer.clientHeight - 90), (y - fontSize) * zoom));
+    wrapper.style.left = `${cssLeft}px`;
+    wrapper.style.top = `${cssTop}px`;
+
+    const textarea = document.createElement("textarea");
+    textarea.dir = "auto";
+    textarea.placeholder = "اكتب ملاحظتك هنا... (عربي أو English)";
+    textarea.value = initialText === "Double-click to edit note..." || initialText === "Double-click to add clinical note..." ? "" : initialText;
+    textarea.style.fontSize = `${Math.max(12, Math.round(fontSize * zoom))}px`;
+    textarea.style.color = color;
+
+    const actions = document.createElement("div");
+    actions.className = "book-inline-text-actions";
+    actions.innerHTML = `<span class="book-inline-text-hint">Ctrl+Enter للحفظ</span>`;
+    const btns = document.createElement("div");
+    btns.className = "book-inline-text-btns";
+
+    const btnCancel = document.createElement("button");
+    btnCancel.type = "button";
+    btnCancel.className = "btn-cancel-txt";
+    btnCancel.title = "إلغاء (Esc)";
+    btnCancel.innerHTML = `<i class="fa-solid fa-xmark"></i>`;
+    btnCancel.onclick = (e) => { e.stopPropagation(); closeBookInlineTextEditor(false); };
+
+    const btnCommit = document.createElement("button");
+    btnCommit.type = "button";
+    btnCommit.className = "btn-commit-txt";
+    btnCommit.title = "حفظ";
+    btnCommit.innerHTML = `<i class="fa-solid fa-check"></i>`;
+    btnCommit.onclick = (e) => { e.stopPropagation(); closeBookInlineTextEditor(true); };
+
+    btns.appendChild(btnCancel);
+    btns.appendChild(btnCommit);
+    actions.appendChild(btns);
+
+    wrapper.appendChild(textarea);
+    wrapper.appendChild(actions);
+    layer.appendChild(wrapper);
+
+    _activeInlineTextEditor = { wrapper, textarea, page, x, y, existingIndex };
+
+    textarea.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") {
+            e.preventDefault();
+            closeBookInlineTextEditor(false);
+        } else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+            e.preventDefault();
+            closeBookInlineTextEditor(true);
+        }
+    });
+
+    setTimeout(() => {
+        textarea.focus();
+        textarea.setSelectionRange(textarea.value.length, textarea.value.length);
+    }, 10);
 }
 
 // Floating PDF Text Selection Action Menu Listener
@@ -18506,29 +19342,75 @@ window.pdfTextActionCopy = function() {
     }
 };
 
-// Canvas Drawing Engine with Selection Handles & Smooth Curves
+// Pro Multi-Layer Canvas Drawing Engine (Pointer Events + Coalesced + Bézier + Fountain + Hold-to-Shape + Smart Eraser + Select/Move + Palm Rejection)
 function initBookCanvasDrawing() {
     const animCanvas = document.getElementById("book-annotation-canvas");
     if (!animCanvas) return;
-    
+
     animCanvas.style.pointerEvents = "auto";
-    animCanvas.style.touchAction = "none";
+    updateBookViewportCursor(bookState.activeTool || "pan");
 
     if (animCanvas.dataset.drawingBound === "true") return;
     animCanvas.dataset.drawingBound = "true";
 
-    let lastX = 0;
-    let lastY = 0;
     let startX = 0;
     let startY = 0;
+    let lastX = 0;
+    let lastY = 0;
+    let lastTime = 0;
     let isDrawing = false;
+    let isPanningViewport = false;
+    let panStartClientX = 0;
+    let panStartClientY = 0;
+    let panStartScrollLeft = 0;
+    let panStartScrollTop = 0;
+    let isDraggingSelection = false;
+    let selectionMoved = false;
+    let selectionHistorySaved = false;
+    let eraserHistorySaved = false;
+    let eraserDidDelete = false;
     let currentStroke = null;
+    let snappedPreviewShape = null;
+    let holdShapeTimer = null;
+    let lastMoveAnchor = null;
+
+    const getViewportEl = () => document.getElementById("book-canvas-viewport");
+
+    const cancelHoldShapeTimer = () => {
+        if (holdShapeTimer) {
+            clearTimeout(holdShapeTimer);
+            holdShapeTimer = null;
+        }
+    };
+
+    const showSnapFeedbackPill = (label) => {
+        const layer = document.getElementById("book-inline-text-layer");
+        if (!layer) return;
+        const prev = layer.querySelector(".book-snap-toast-pill");
+        if (prev) prev.remove();
+        const pill = document.createElement("div");
+        pill.className = "book-snap-toast-pill";
+        pill.innerText = label;
+        layer.appendChild(pill);
+        setTimeout(() => { if (pill.parentNode) pill.remove(); }, 950);
+    };
+
+    const getCoordsFromClient = (clientX, clientY) => {
+        const rect = animCanvas.getBoundingClientRect();
+        const cssX = clientX - rect.left;
+        const cssY = clientY - rect.top;
+        const ratioX = rect.width > 0 ? Math.max(0, Math.min(1, cssX / rect.width)) : 0;
+        const ratioY = rect.height > 0 ? Math.max(0, Math.min(1, cssY / rect.height)) : 0;
+        const base = getBookBasePageDims(animCanvas);
+        return {
+            x: ratioX * base.width,
+            y: ratioY * base.height
+        };
+    };
 
     const getCoords = (e) => {
-        const rect = animCanvas.getBoundingClientRect();
         let clientX = e.clientX;
         let clientY = e.clientY;
-
         if (clientX === undefined && e.touches && e.touches.length > 0) {
             clientX = e.touches[0].clientX;
             clientY = e.touches[0].clientY;
@@ -18536,138 +19418,476 @@ function initBookCanvasDrawing() {
             clientX = e.changedTouches[0].clientX;
             clientY = e.changedTouches[0].clientY;
         }
-        
-        const cssX = (clientX !== undefined ? clientX : 0) - rect.left;
-        const cssY = (clientY !== undefined ? clientY : 0) - rect.top;
-        
-        const ratioX = rect.width > 0 ? Math.max(0, Math.min(1, cssX / rect.width)) : 0;
-        const ratioY = rect.height > 0 ? Math.max(0, Math.min(1, cssY / rect.height)) : 0;
+        return getCoordsFromClient(clientX !== undefined ? clientX : 0, clientY !== undefined ? clientY : 0);
+    };
 
-        const zoom = bookState.zoom || 1.0;
-        const baseWidth = (animCanvas.style.width ? parseFloat(animCanvas.style.width) : (rect.width || 720)) / zoom;
-        const baseHeight = (animCanvas.style.height ? parseFloat(animCanvas.style.height) : (rect.height || 980)) / zoom;
+    const drawEraserCursorRing = (pt) => {
+        const liveCanvas = document.getElementById("book-live-canvas");
+        if (!liveCanvas) return;
+        const ctx = liveCanvas.getContext("2d");
+        ctx.clearRect(0, 0, liveCanvas.width, liveCanvas.height);
+        const dpr = window.devicePixelRatio || 1.5;
+        const renderScale = (bookState.zoom || 1.0) * dpr;
+        ctx.save();
+        ctx.scale(renderScale, renderScale);
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, Math.max(7, (bookState.eraserSize || 22) / 2), 0, Math.PI * 2);
+        ctx.strokeStyle = "rgba(239, 68, 68, 0.85)";
+        ctx.fillStyle = "rgba(239, 68, 68, 0.12)";
+        ctx.lineWidth = 1.5;
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+    };
 
-        return {
-            x: ratioX * baseWidth,
-            y: ratioY * baseHeight
-        };
+    const renderActiveLiveStroke = () => {
+        if (!currentStroke) return;
+        const dpr = window.devicePixelRatio || 1.5;
+        const renderScale = (bookState.zoom || 1.0) * dpr;
+
+        if (currentStroke.type === "highlighter") {
+            // Render committed highlights + single active smooth path on #book-highlighter-canvas (zero overlap blobs!)
+            redrawHighlighterLayer(snappedPreviewShape ? snappedPreviewShape : currentStroke);
+            clearBookLiveCanvas();
+            return;
+        }
+
+        const liveCanvas = document.getElementById("book-live-canvas");
+        if (!liveCanvas) return;
+        const ctx = liveCanvas.getContext("2d");
+        ctx.clearRect(0, 0, liveCanvas.width, liveCanvas.height);
+        ctx.save();
+        ctx.scale(renderScale, renderScale);
+        drawSingleStroke(ctx, snappedPreviewShape ? snappedPreviewShape : currentStroke);
+        ctx.restore();
+    };
+
+    const scheduleHoldToShape = () => {
+        cancelHoldShapeTimer();
+        if (!currentStroke || (currentStroke.type !== "pen" && currentStroke.type !== "highlighter")) return;
+        holdShapeTimer = setTimeout(() => {
+            if (!isDrawing || !currentStroke || !currentStroke.points || currentStroke.points.length < 4) return;
+            if (currentStroke.type === "highlighter") {
+                const first = currentStroke.points[0];
+                const last = currentStroke.points[currentStroke.points.length - 1];
+                const len = Math.hypot(last.x - first.x, last.y - first.y);
+                if (len < 24) return;
+                const angleDeg = Math.abs(Math.atan2(last.y - first.y, last.x - first.x) * 180 / Math.PI);
+                const endY = (angleDeg < 10 || angleDeg > 170) ? first.y : last.y;
+                snappedPreviewShape = {
+                    type: "highlighter",
+                    color: currentStroke.color,
+                    size: currentStroke.size,
+                    opacity: currentStroke.opacity || bookState.highlighterOpacity || 0.60,
+                    points: [{ x: first.x, y: first.y }, { x: last.x, y: endY }]
+                };
+                renderActiveLiveStroke();
+                showSnapFeedbackPill("✨ تم تعديل الخط المستقيم");
+            } else if (currentStroke.type === "pen") {
+                const detected = detectGeometricShape(currentStroke.points);
+                if (detected) {
+                    snappedPreviewShape = {
+                        ...detected,
+                        color: currentStroke.color,
+                        size: currentStroke.size
+                    };
+                    renderActiveLiveStroke();
+                    const names = { line: "خط مستقيم", circle: "دائرة", rectangle: "مربع" };
+                    showSnapFeedbackPill(`✨ تم التحويل إلى ${names[detected.type] || "شكل"}`);
+                }
+            }
+        }, 380);
+    };
+
+    const applyStrokeEraserAt = (pt) => {
+        const page = bookState.currentPage;
+        const annList = bookState.annotations[page];
+        if (!annList || annList.length === 0) return;
+        const tol = Math.max(8, (bookState.eraserSize || 22) / 2);
+        let removedAny = false;
+        for (let i = annList.length - 1; i >= 0; i--) {
+            const ann = annList[i];
+            if (ann.type === "eraser") continue;
+            if (hitTestAnnotation(ann, pt, tol)) {
+                if (!eraserHistorySaved) {
+                    saveHistoryState(page);
+                    eraserHistorySaved = true;
+                }
+                annList.splice(i, 1);
+                removedAny = true;
+                eraserDidDelete = true;
+            }
+        }
+        if (removedAny) {
+            redrawCurrentPageAnnotations();
+        }
+    };
+
+    const computeFountainWidth = (e, coords, now) => {
+        const base = bookState.penSize || 2.5;
+        if (e.pointerType === "pen" && e.pressure && e.pressure > 0 && e.pressure !== 0.5) {
+            return Math.max(0.8, Math.min(base * 2.1, base * (0.45 + e.pressure * 1.2)));
+        }
+        const dt = Math.max(1, now - lastTime);
+        const dist = Math.hypot(coords.x - lastX, coords.y - lastY);
+        const speed = dist / dt; // base units per ms
+        const factor = Math.max(0.55, Math.min(1.38, 1.32 - speed * 0.48));
+        return Math.round(base * factor * 10) / 10;
     };
 
     const startDraw = (e) => {
         if (window._isPinching || (e.pointerType === "touch" && !e.isPrimary)) return;
-        const tool = bookState.activeTool || "pen";
-        if (tool === "pan") return;
+        const tool = bookState.activeTool || "pan";
+
+        // Tablet Palm Rejection / Stylus-Only Mode: touch scrolls viewport instead of drawing!
+        if (bookState.stylusOnly && e.pointerType === "touch" && tool !== "pan") {
+            const vp = getViewportEl();
+            if (vp) {
+                isPanningViewport = true;
+                panStartClientX = e.clientX;
+                panStartClientY = e.clientY;
+                panStartScrollLeft = vp.scrollLeft;
+                panStartScrollTop = vp.scrollTop;
+            }
+            return;
+        }
+
+        // Pan mode: smooth mouse click-drag scrolling (touch scrolls natively via CSS touch-action!)
+        if (tool === "pan") {
+            if (e.pointerType === "mouse") {
+                const vp = getViewportEl();
+                if (vp) {
+                    isPanningViewport = true;
+                    panStartClientX = e.clientX;
+                    panStartClientY = e.clientY;
+                    panStartScrollLeft = vp.scrollLeft;
+                    panStartScrollTop = vp.scrollTop;
+                    vp.classList.add("book-cursor-grabbing");
+                    if (e.preventDefault) e.preventDefault();
+                }
+            }
+            return;
+        }
 
         if (e.preventDefault) e.preventDefault();
 
-        if (e.pointerId !== undefined && animCanvas.setPointerCapture) {
-            try { animCanvas.setPointerCapture(e.pointerId); } catch(err){}
+        // Commit open inline text editor if clicking outside
+        if (_activeInlineTextEditor) {
+            closeBookInlineTextEditor(true);
+            if (tool === "text") return;
         }
 
         const coords = getCoords(e);
-        lastX = coords.x;
-        lastY = coords.y;
         startX = coords.x;
         startY = coords.y;
+        lastX = coords.x;
+        lastY = coords.y;
+        lastTime = performance.now();
+        lastMoveAnchor = { x: coords.x, y: coords.y };
+        snappedPreviewShape = null;
 
+        // Direct Inline Text Tool
+        if (tool === "text") {
+            const page = bookState.currentPage;
+            const annList = bookState.annotations[page] || [];
+            for (let i = annList.length - 1; i >= 0; i--) {
+                const a = annList[i];
+                if ((a.type === "text" || a.type === "note" || a.type === "sticker") && hitTestAnnotation(a, coords, 6)) {
+                    openBookInlineTextEditor({ existingIndex: i, x: a.x || coords.x, y: a.y || coords.y });
+                    return;
+                }
+            }
+            openBookInlineTextEditor({ x: coords.x, y: coords.y });
+            return;
+        }
+
+        // Select / Move Tool
+        if (tool === "select") {
+            const page = bookState.currentPage;
+            const annList = bookState.annotations[page] || [];
+            let hitIdx = null;
+            for (let i = annList.length - 1; i >= 0; i--) {
+                if (annList[i].type === "eraser") continue;
+                if (hitTestAnnotation(annList[i], coords, 10)) {
+                    hitIdx = i;
+                    break;
+                }
+            }
+            if (hitIdx !== null) {
+                bookState.selectedAnnotationIndex = hitIdx;
+                isDraggingSelection = true;
+                selectionMoved = false;
+                selectionHistorySaved = false;
+                if (e.pointerId !== undefined && animCanvas.setPointerCapture) {
+                    try { animCanvas.setPointerCapture(e.pointerId); } catch (err) {}
+                }
+                renderBookSelectionUI();
+            } else {
+                clearBookSelectionUI();
+            }
+            return;
+        }
+
+        if (e.pointerId !== undefined && animCanvas.setPointerCapture) {
+            try { animCanvas.setPointerCapture(e.pointerId); } catch (err) {}
+        }
+
+        // Pro Laser Tool
         if (tool === "laser") {
-            laserDots.push({ x: coords.x, y: coords.y, time: Date.now() });
+            laserDots.push({ x: coords.x, y: coords.y, time: performance.now() });
+            ensureLaserLoopRunning();
             isDrawing = true;
             return;
         }
 
         const page = bookState.currentPage;
         if (!bookState.annotations[page]) bookState.annotations[page] = [];
-        saveHistoryState(page);
 
-        if (tool === "pen" || tool === "highlighter" || tool === "eraser") {
-            const currentSize = tool === "highlighter" 
-                ? (bookState.highlighterSize || 18) 
-                : (tool === "eraser" ? 24 : (bookState.penSize || bookState.strokeSize || 2));
-            currentStroke = {
-                type: tool,
-                color: bookState.activeColor || "#2563eb",
-                size: currentSize,
-                points: [{ x: coords.x, y: coords.y }]
-            };
-        }
-
-        isDrawing = true;
-    };
-
-    const drawMove = (e) => {
-        if (window._isPinching || !isDrawing) return;
-        const tool = bookState.activeTool || "pen";
-        if (tool === "pan") return;
-
-        if (e.preventDefault) e.preventDefault();
-
-        const coords = getCoords(e);
-
-        if (tool === "laser") {
-            laserDots.push({ x: coords.x, y: coords.y, time: Date.now() });
+        if (tool === "eraser") {
+            eraserHistorySaved = false;
+            eraserDidDelete = false;
+            isDrawing = true;
+            drawEraserCursorRing(coords);
+            if ((bookState.eraserMode || "stroke") === "stroke") {
+                applyStrokeEraserAt(coords);
+            } else {
+                saveHistoryState(page);
+                currentStroke = {
+                    type: "eraser",
+                    size: bookState.eraserSize || 22,
+                    points: [{ x: coords.x, y: coords.y }]
+                };
+            }
             return;
         }
 
-        if (tool === "pen" || tool === "highlighter" || tool === "eraser") {
-            if (currentStroke && currentStroke.points) {
-                currentStroke.points.push({ x: coords.x, y: coords.y });
-                
-                // Draw incremental segment directly on canvas for 60fps responsiveness
-                const ctx = animCanvas.getContext("2d");
-                const dpr = window.devicePixelRatio || 1.5;
-                const renderScale = (bookState.zoom || 1.0) * dpr;
+        if (tool === "pen" || tool === "highlighter") {
+            const isHL = tool === "highlighter";
+            const size = isHL ? (bookState.highlighterSize || 20) : (bookState.penSize || 2.5);
+            const color = getBookToolColor(tool);
+            currentStroke = {
+                type: tool,
+                color,
+                size,
+                points: [{ x: coords.x, y: coords.y }]
+            };
+            if (isHL) {
+                currentStroke.opacity = bookState.highlighterOpacity || 0.60;
+            } else if (bookState.penStyle === "fountain") {
+                currentStroke.penStyle = "fountain";
+                currentStroke.widths = [computeFountainWidth(e, coords, lastTime)];
+            }
+            isDrawing = true;
+            renderActiveLiveStroke();
+            scheduleHoldToShape();
+            return;
+        }
 
-                ctx.save();
-                ctx.scale(renderScale, renderScale);
-                ctx.beginPath();
-                ctx.moveTo(lastX, lastY);
-                ctx.lineTo(coords.x, coords.y);
-                if (tool === "highlighter") {
-                    ctx.strokeStyle = currentStroke.color || "#fde047";
-                    ctx.globalAlpha = 0.4;
-                    ctx.lineWidth = currentStroke.size || bookState.highlighterSize || 18;
-                    ctx.lineCap = "square";
-                } else if (tool === "eraser") {
-                    ctx.globalCompositeOperation = "destination-out";
-                    ctx.lineWidth = currentStroke.size || 24;
-                    ctx.lineCap = "round";
-                } else {
-                    ctx.strokeStyle = currentStroke.color || "#2563eb";
-                    ctx.globalAlpha = 1.0;
-                    ctx.lineWidth = currentStroke.size || bookState.penSize || bookState.strokeSize || 2;
-                    ctx.lineCap = "round";
-                    ctx.lineJoin = "round";
+        if (tool === "underline" || tool === "shape") {
+            isDrawing = true;
+            const sType = tool === "underline" ? "underline" : (bookState.shapeType || "arrow");
+            currentStroke = {
+                type: sType,
+                color: getBookToolColor(tool),
+                size: tool === "underline" ? (bookState.strokeSize || 3) : (bookState.shapeSize || 2.5),
+                x: startX,
+                y: startY,
+                toX: startX,
+                toY: startY,
+                width: 0,
+                height: 0
+            };
+            renderActiveLiveStroke();
+        }
+    };
+
+    const drawMove = (e) => {
+        if (window._isPinching) return;
+
+        // Viewport mouse-pan or palm-rejection touch-scroll
+        if (isPanningViewport) {
+            const vp = getViewportEl();
+            if (vp) {
+                vp.scrollLeft = panStartScrollLeft - (e.clientX - panStartClientX);
+                vp.scrollTop = panStartScrollTop - (e.clientY - panStartClientY);
+            }
+            if (e.preventDefault) e.preventDefault();
+            return;
+        }
+
+        const tool = bookState.activeTool || "pan";
+
+        // Laser hover dot on desktop when in dot mode
+        if (tool === "laser" && !isDrawing) {
+            if (bookState.laserMode === "dot" && e.pointerType === "mouse") {
+                const hoverPt = getCoords(e);
+                laserDots = [{ x: hoverPt.x, y: hoverPt.y, time: performance.now() }];
+                ensureLaserLoopRunning();
+            }
+            return;
+        }
+
+        // Eraser hover ring cursor
+        if (tool === "eraser" && !isDrawing) {
+            drawEraserCursorRing(getCoords(e));
+            return;
+        }
+
+        // Select / Move drag
+        if (isDraggingSelection && tool === "select") {
+            const coords = getCoords(e);
+            const dx = coords.x - lastX;
+            const dy = coords.y - lastY;
+            if (Math.hypot(dx, dy) > 0.5) {
+                const page = bookState.currentPage;
+                const ann = (bookState.annotations[page] || [])[bookState.selectedAnnotationIndex];
+                if (ann) {
+                    if (!selectionHistorySaved) {
+                        saveHistoryState(page);
+                        selectionHistorySaved = true;
+                    }
+                    translateAnnotation(ann, dx, dy);
+                    selectionMoved = true;
+                    redrawCurrentPageAnnotations();
                 }
-                ctx.stroke();
-                ctx.restore();
+                lastX = coords.x;
+                lastY = coords.y;
+            }
+            if (e.preventDefault) e.preventDefault();
+            return;
+        }
+
+        if (!isDrawing || tool === "pan") return;
+        if (e.preventDefault) e.preventDefault();
+
+        const coalesced = (typeof e.getCoalescedEvents === "function") ? e.getCoalescedEvents() : [e];
+        const sampleEvents = (coalesced && coalesced.length > 0) ? coalesced : [e];
+
+        if (tool === "laser") {
+            const now = performance.now();
+            sampleEvents.forEach(ev => {
+                const pt = getCoordsFromClient(ev.clientX, ev.clientY);
+                laserDots.push({ x: pt.x, y: pt.y, time: now });
+            });
+            ensureLaserLoopRunning();
+            return;
+        }
+
+        if (tool === "eraser") {
+            sampleEvents.forEach(ev => {
+                const pt = getCoordsFromClient(ev.clientX, ev.clientY);
+                drawEraserCursorRing(pt);
+                if ((bookState.eraserMode || "stroke") === "stroke") {
+                    applyStrokeEraserAt(pt);
+                } else if (currentStroke) {
+                    currentStroke.points.push(pt);
+                    // Live erase preview directly on annotation canvas
+                    const ctx = animCanvas.getContext("2d");
+                    const dpr = window.devicePixelRatio || 1.5;
+                    ctx.save();
+                    ctx.scale((bookState.zoom || 1.0) * dpr, (bookState.zoom || 1.0) * dpr);
+                    ctx.beginPath();
+                    ctx.moveTo(lastX, lastY);
+                    ctx.lineTo(pt.x, pt.y);
+                    ctx.globalCompositeOperation = "destination-out";
+                    ctx.lineWidth = currentStroke.size || 22;
+                    ctx.lineCap = "round";
+                    ctx.stroke();
+                    ctx.restore();
+                    lastX = pt.x;
+                    lastY = pt.y;
+                }
+            });
+            return;
+        }
+
+        if (tool === "pen" || tool === "highlighter") {
+            if (!currentStroke || !currentStroke.points) return;
+
+            // If user already snapped to a line/shape, allow smoothly resizing endpoint!
+            if (snappedPreviewShape && (snappedPreviewShape.type === "line" || snappedPreviewShape.type === "highlighter")) {
+                const coords = getCoords(e);
+                if (snappedPreviewShape.type === "highlighter") {
+                    const p0 = snappedPreviewShape.points[0];
+                    const angleDeg = Math.abs(Math.atan2(coords.y - p0.y, coords.x - p0.x) * 180 / Math.PI);
+                    const y2 = (angleDeg < 10 || angleDeg > 170) ? p0.y : coords.y;
+                    snappedPreviewShape.points = [p0, { x: coords.x, y: y2 }];
+                } else {
+                    const angleDeg = Math.abs(Math.atan2(coords.y - snappedPreviewShape.y, coords.x - snappedPreviewShape.x) * 180 / Math.PI);
+                    snappedPreviewShape.toX = Math.abs(angleDeg - 90) < 7 ? snappedPreviewShape.x : coords.x;
+                    snappedPreviewShape.toY = (angleDeg < 7 || angleDeg > 173) ? snappedPreviewShape.y : coords.y;
+                }
+                renderActiveLiveStroke();
+                return;
+            }
+
+            const now = performance.now();
+            sampleEvents.forEach(ev => {
+                const pt = getCoordsFromClient(ev.clientX, ev.clientY);
+                if (Math.hypot(pt.x - lastX, pt.y - lastY) < 0.8) return;
+                currentStroke.points.push(pt);
+                if (currentStroke.penStyle === "fountain" && currentStroke.widths) {
+                    currentStroke.widths.push(computeFountainWidth(ev, pt, now));
+                }
+                if (!lastMoveAnchor || Math.hypot(pt.x - lastMoveAnchor.x, pt.y - lastMoveAnchor.y) > 4) {
+                    lastMoveAnchor = pt;
+                    scheduleHoldToShape();
+                }
+                lastX = pt.x;
+                lastY = pt.y;
+                lastTime = now;
+            });
+
+            renderActiveLiveStroke();
+            return;
+        }
+
+        if (tool === "underline" && currentStroke) {
+            const coords = getCoords(e);
+            currentStroke.toX = coords.x;
+            currentStroke.toY = startY;
+            lastX = coords.x;
+            lastY = startY;
+            renderActiveLiveStroke();
+            return;
+        }
+
+        if (tool === "shape" && currentStroke) {
+            const coords = getCoords(e);
+            if (currentStroke.type === "rectangle" || currentStroke.type === "circle") {
+                currentStroke.x = Math.min(startX, coords.x);
+                currentStroke.y = Math.min(startY, coords.y);
+                currentStroke.width = Math.abs(coords.x - startX);
+                currentStroke.height = Math.abs(coords.y - startY);
+            } else {
+                currentStroke.toX = coords.x;
+                currentStroke.toY = coords.y;
             }
             lastX = coords.x;
             lastY = coords.y;
-        } else if (tool === "underline") {
-            redrawCurrentPageAnnotations();
-            const ctx = animCanvas.getContext("2d");
-            const dpr = window.devicePixelRatio || 1.5;
-            const renderScale = (bookState.zoom || 1.0) * dpr;
-            ctx.save();
-            ctx.scale(renderScale, renderScale);
-            const previewShape = {
-                type: "underline",
-                color: bookState.activeColor || "#2563eb",
-                size: bookState.strokeSize || 3,
-                x: startX,
-                y: startY,
-                toX: coords.x,
-                toY: startY
-            };
-            drawSingleStroke(ctx, previewShape);
-            ctx.restore();
-            lastX = coords.x;
-            lastY = coords.y;
+            renderActiveLiveStroke();
         }
     };
 
     const stopDraw = (e) => {
+        cancelHoldShapeTimer();
+
+        if (isPanningViewport) {
+            isPanningViewport = false;
+            const vp = getViewportEl();
+            if (vp) vp.classList.remove("book-cursor-grabbing");
+            return;
+        }
+
+        if (isDraggingSelection) {
+            isDraggingSelection = false;
+            if (selectionMoved) {
+                saveBookPageAnnotationToCloud(bookState.currentPage);
+                selectionMoved = false;
+            }
+            return;
+        }
+
         if (!isDrawing) return;
         isDrawing = false;
 
@@ -18677,36 +19897,105 @@ function initBookCanvasDrawing() {
         const page = bookState.currentPage;
         if (!bookState.annotations[page]) bookState.annotations[page] = [];
 
-        if (tool === "underline") {
-            let endCoords = { x: lastX, y: lastY };
-            if (e && (e.clientX !== undefined)) {
-                endCoords = getCoords(e);
-            }
-
-            const shapeObj = {
-                type: "underline",
-                color: bookState.activeColor || "#2563eb",
-                size: bookState.strokeSize || 3,
-                x: startX,
-                y: startY,
-                toX: endCoords.x,
-                toY: startY
-            };
-
-            bookState.annotations[page].push(shapeObj);
-            saveBookPageAnnotationToCloud(page);
-            redrawCurrentPageAnnotations();
-        } else if (tool === "pen" || tool === "highlighter" || tool === "eraser") {
-            if (currentStroke && currentStroke.points && currentStroke.points.length > 0) {
+        if (tool === "eraser") {
+            if ((bookState.eraserMode || "stroke") === "stroke") {
+                if (eraserDidDelete) {
+                    saveBookPageAnnotationToCloud(page);
+                    eraserDidDelete = false;
+                }
+            } else if (currentStroke && currentStroke.points && currentStroke.points.length > 0) {
+                currentStroke.points = simplifyPointsRDP(currentStroke.points, 1.2);
                 bookState.annotations[page].push(currentStroke);
                 currentStroke = null;
+                saveBookPageAnnotationToCloud(page);
+                redrawCurrentPageAnnotations();
+            }
+            return;
+        }
+
+        if (tool === "underline" || tool === "shape") {
+            if (currentStroke) {
+                const movedDist = (currentStroke.type === "rectangle" || currentStroke.type === "circle")
+                    ? Math.hypot(currentStroke.width || 0, currentStroke.height || 0)
+                    : Math.hypot((currentStroke.toX || startX) - startX, (currentStroke.toY || startY) - startY);
+                if (movedDist > 4) {
+                    saveHistoryState(page);
+                    bookState.annotations[page].push(currentStroke);
+                    saveBookPageAnnotationToCloud(page);
+                }
+                currentStroke = null;
+                clearBookLiveCanvas();
+                redrawCurrentPageAnnotations();
+            }
+            return;
+        }
+
+        if (tool === "pen" || tool === "highlighter") {
+            if (snappedPreviewShape) {
+                saveHistoryState(page);
+                bookState.annotations[page].push(snappedPreviewShape);
+                snappedPreviewShape = null;
+                currentStroke = null;
+                clearBookLiveCanvas();
+                saveBookPageAnnotationToCloud(page);
+                redrawCurrentPageAnnotations();
+                return;
+            }
+
+            if (currentStroke && currentStroke.points && currentStroke.points.length > 0) {
+                saveHistoryState(page);
+                if (tool === "highlighter") {
+                    // Smart horizontal straighten when dragging mostly horizontally
+                    const first = currentStroke.points[0];
+                    const last = currentStroke.points[currentStroke.points.length - 1];
+                    const dx = Math.abs(last.x - first.x);
+                    const dy = Math.abs(last.y - first.y);
+                    let maxYDelta = 0;
+                    for (let i = 0; i < currentStroke.points.length; i++) {
+                        const d = Math.abs(currentStroke.points[i].y - first.y);
+                        if (d > maxYDelta) maxYDelta = d;
+                    }
+                    if (bookState.highlighterStraightSnap !== false && dx > 24 && dy < 16 && maxYDelta < 18) {
+                        const avgY = currentStroke.points.reduce((a, p) => a + p.y, 0) / currentStroke.points.length;
+                        const sy = Math.round(avgY * 2) / 2;
+                        currentStroke.points = [
+                            { x: Math.round(first.x * 2) / 2, y: sy },
+                            { x: Math.round(last.x * 2) / 2, y: sy }
+                        ];
+                    } else {
+                        currentStroke.points = simplifyPointsRDP(currentStroke.points, 1.0);
+                    }
+                } else {
+                    if (currentStroke.penStyle === "fountain" && currentStroke.widths && currentStroke.widths.length === currentStroke.points.length) {
+                        // Gentle sub-sampling for fountain strokes (keep widths aligned)
+                        if (currentStroke.points.length > 60) {
+                            const newPts = [];
+                            const newW = [];
+                            for (let i = 0; i < currentStroke.points.length; i++) {
+                                if (i === 0 || i === currentStroke.points.length - 1 || i % 2 === 0) {
+                                    newPts.push({ x: Math.round(currentStroke.points[i].x * 2) / 2, y: Math.round(currentStroke.points[i].y * 2) / 2 });
+                                    newW.push(currentStroke.widths[i]);
+                                }
+                            }
+                            currentStroke.points = newPts;
+                            currentStroke.widths = newW;
+                        } else {
+                            currentStroke.points = currentStroke.points.map(p => ({ x: Math.round(p.x * 2) / 2, y: Math.round(p.y * 2) / 2 }));
+                        }
+                    } else {
+                        currentStroke.points = simplifyPointsRDP(currentStroke.points, 0.65);
+                    }
+                }
+                bookState.annotations[page].push(currentStroke);
+                currentStroke = null;
+                clearBookLiveCanvas();
                 saveBookPageAnnotationToCloud(page);
                 redrawCurrentPageAnnotations();
             }
         }
     };
 
-    // Double click on Canvas inline text/sticker/note editor
+    // Double click opens the Direct Inline Text Editor (no native prompt()!)
     animCanvas.addEventListener("dblclick", (e) => {
         const coords = getCoords(e);
         const page = bookState.currentPage;
@@ -18715,40 +20004,27 @@ function initBookCanvasDrawing() {
         for (let i = annList.length - 1; i >= 0; i--) {
             const a = annList[i];
             if (a.type === "text" || a.type === "sticker" || a.type === "note") {
-                const bbox = getAnnotationBBox(a);
-                if (coords.x >= bbox.x && coords.x <= bbox.x + bbox.width &&
-                    coords.y >= bbox.y && coords.y <= bbox.y + bbox.height) {
-                    
-                    const newText = prompt("Edit content:", a.note || a.text || "");
-                    if (newText !== null) {
-                        saveHistoryState(page);
-                        if (a.type === "sticker") a.note = newText;
-                        else a.text = newText;
-                        saveBookPageAnnotationToCloud(page);
-                        redrawCurrentPageAnnotations();
-                        showToast("Text Updated", "Updated annotation text.", "success");
-                    }
+                if (hitTestAnnotation(a, coords, 6)) {
+                    openBookInlineTextEditor({ existingIndex: i, x: a.x || coords.x, y: a.y || coords.y });
                     break;
                 }
             }
         }
     });
 
+    // Pure Pointer Events ONLY (no duplicate mousedown/mousemove/mouseup!)
     animCanvas.addEventListener("pointerdown", startDraw);
     animCanvas.addEventListener("pointermove", drawMove);
     animCanvas.addEventListener("pointerup", stopDraw);
     animCanvas.addEventListener("pointercancel", stopDraw);
     animCanvas.addEventListener("pointerleave", (e) => {
+        if ((bookState.activeTool === "eraser" || (bookState.activeTool === "laser" && bookState.laserMode === "dot")) && !isDrawing) {
+            if (laserDots.length === 0) clearBookLiveCanvas();
+        }
         if (e.buttons === 0) stopDraw(e);
     });
 
-    // Fallback mouse listeners for all environments
-    animCanvas.addEventListener("mousedown", startDraw);
-    animCanvas.addEventListener("mousemove", drawMove);
-    animCanvas.addEventListener("mouseup", stopDraw);
-
     // Multi-Touch Pinch-to-Zoom Gesture Engine (Mobile & Tablet touchscreens)
-    // Uses GPU-accelerated CSS transform during gesture to preserve 100% layout fidelity & prevent text scrambling
     const stack = document.getElementById("book-canvas-stack");
     if (stack && !stack.dataset.pinchBound) {
         stack.dataset.pinchBound = "true";
@@ -18759,16 +20035,11 @@ function initBookCanvasDrawing() {
         stack.addEventListener("touchstart", (e) => {
             if (e.touches && e.touches.length === 2) {
                 window._isPinching = true;
+                cancelHoldShapeTimer();
                 isDrawing = false;
                 currentStroke = null;
-                const page = bookState.currentPage;
-                if (bookState.annotations[page] && bookState.annotations[page].length > 0) {
-                    const last = bookState.annotations[page][bookState.annotations[page].length - 1];
-                    if (last && last.points && last.points.length <= 2) {
-                        bookState.annotations[page].pop();
-                        redrawCurrentPageAnnotations();
-                    }
-                }
+                snappedPreviewShape = null;
+                clearBookLiveCanvas();
                 pinchStartDist = Math.hypot(
                     e.touches[0].clientX - e.touches[1].clientX,
                     e.touches[0].clientY - e.touches[1].clientY
@@ -18787,13 +20058,9 @@ function initBookCanvasDrawing() {
                     e.touches[0].clientX - e.touches[1].clientX,
                     e.touches[0].clientY - e.touches[1].clientY
                 );
-                // Subtle dampening factor (0.65) so zoom feels gentle, controllable and smooth without erratic jumps
                 const rawRatio = dist / pinchStartDist;
                 currentPinchRatio = 1 + (rawRatio - 1) * 0.65;
-                // Bound the preview scale strictly between 0.75x and 1.8x
                 const boundedScale = Math.min(1.8, Math.max(0.75, currentPinchRatio));
-                
-                // Hardware-accelerated GPU transform: zero canvas redraw, zero text scrambling, 100% layout stability
                 stack.style.transform = `scale(${boundedScale})`;
 
                 const zoomPctEl = document.getElementById("book-zoom-percentage");
@@ -18808,54 +20075,88 @@ function initBookCanvasDrawing() {
             if (window._isPinching) {
                 window._isPinching = false;
                 pinchStartDist = 0;
-                
-                // Calculate final target zoom smoothly
                 const boundedScale = Math.min(1.8, Math.max(0.75, currentPinchRatio));
                 let newZoom = Math.round(pinchStartZoom * boundedScale * 10) / 10;
                 newZoom = Math.min(2.2, Math.max(0.6, newZoom));
-
-                // Reset CSS transform and apply clean zoom
                 stack.style.transition = "transform 0.1s ease-out";
                 stack.style.transform = "none";
-
                 bookState.zoom = newZoom;
                 bookState.userCustomZoom = true;
-                
                 const zoomPctEl = document.getElementById("book-zoom-percentage");
                 if (zoomPctEl) zoomPctEl.innerText = `${Math.round(bookState.zoom * 100)}%`;
-
                 redrawBookCanvas();
             }
         };
 
         stack.addEventListener("touchend", (e) => {
-            if (!e.touches || e.touches.length < 2) {
-                finishPinch();
-            }
+            if (!e.touches || e.touches.length < 2) finishPinch();
         });
-
-        stack.addEventListener("touchcancel", () => {
-            finishPinch();
-        });
+        stack.addEventListener("touchcancel", () => finishPinch());
     }
 }
 
 function getAnnotationBBox(a) {
     if (a.type === "sticker") return { x: a.x || 100, y: a.y || 120, width: a.width || 140, height: a.height || 38 };
     if (a.type === "note") return { x: a.x || 140, y: a.y || 140, width: a.width || 180, height: a.height || 140 };
-    if (a.type === "text") return { x: a.x || 50, y: (a.y || 50) - 16, width: Math.max(100, (a.text || "").length * 9), height: 24 };
-    if (a.type === "rectangle" || a.type === "circle") return { x: Math.min(a.x, (a.toX !== undefined ? a.toX : a.x)), y: Math.min(a.y, (a.toY !== undefined ? a.toY : a.y)), width: Math.abs(a.width || 50), height: Math.abs(a.height || 50) };
+    if (a.type === "text") {
+        const fs = a.size || 17;
+        const lines = String(a.text || "").split("\n");
+        const maxChars = Math.max(4, ...lines.map(l => l.length));
+        return { x: a.x || 50, y: (a.y || 50) - fs, width: Math.max(60, maxChars * fs * 0.58), height: Math.max(fs + 8, lines.length * fs * 1.4) };
+    }
+    if (a.type === "rectangle" || a.type === "circle") {
+        const x1 = a.x || 0, y1 = a.y || 0;
+        const w = a.width || 50, h = a.height || 50;
+        return { x: w >= 0 ? x1 : x1 + w, y: h >= 0 ? y1 : y1 + h, width: Math.abs(w), height: Math.abs(h) };
+    }
+    if (a.type === "line" || a.type === "arrow" || a.type === "underline" || a.type === "strikethrough") {
+        const x1 = a.x || a.fromX || 0;
+        const y1 = a.y || a.fromY || 0;
+        const x2 = a.toX !== undefined ? a.toX : x1 + 40;
+        const y2 = (a.type === "underline" || a.type === "strikethrough") ? y1 : (a.toY !== undefined ? a.toY : y1);
+        return {
+            x: Math.min(x1, x2) - 6,
+            y: Math.min(y1, y2) - 6,
+            width: Math.abs(x2 - x1) + 12,
+            height: Math.abs(y2 - y1) + 12
+        };
+    }
     if (a.points && a.points.length > 0) {
         let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+        const pad = Math.max(5, (a.size || 3) / 2 + 2);
         a.points.forEach(p => {
             if (p.x < minX) minX = p.x;
             if (p.y < minY) minY = p.y;
             if (p.x > maxX) maxX = p.x;
             if (p.y > maxY) maxY = p.y;
         });
-        return { x: minX - 5, y: minY - 5, width: (maxX - minX) + 10, height: (maxY - minY) + 10 };
+        return { x: minX - pad, y: minY - pad, width: (maxX - minX) + pad * 2, height: (maxY - minY) + pad * 2 };
     }
     return { x: (a.x || a.fromX || 0) - 10, y: (a.y || a.fromY || 0) - 10, width: Math.abs((a.toX || 50) - (a.fromX || 0)) + 20, height: Math.abs((a.toY || 50) - (a.fromY || 0)) + 20 };
+}
+
+function drawSmoothBezierPath(ctx, points) {
+    if (!points || points.length === 0) return;
+    if (points.length === 1) {
+        ctx.arc(points[0].x, points[0].y, 0.5, 0, Math.PI * 2);
+        return;
+    }
+    if (points.length === 2) {
+        ctx.moveTo(points[0].x, points[0].y);
+        ctx.lineTo(points[1].x, points[1].y);
+        return;
+    }
+    ctx.moveTo(points[0].x, points[0].y);
+    const mid0x = (points[0].x + points[1].x) / 2;
+    const mid0y = (points[0].y + points[1].y) / 2;
+    ctx.lineTo(mid0x, mid0y);
+    for (let i = 1; i < points.length - 1; i++) {
+        const midX = (points[i].x + points[i + 1].x) / 2;
+        const midY = (points[i].y + points[i + 1].y) / 2;
+        ctx.quadraticCurveTo(points[i].x, points[i].y, midX, midY);
+    }
+    const last = points[points.length - 1];
+    ctx.lineTo(last.x, last.y);
 }
 
 function drawSingleStroke(ctx, s) {
@@ -18865,54 +20166,75 @@ function drawSingleStroke(ctx, s) {
     if (s.type === "highlighter") {
         ctx.beginPath();
         if (s.points && s.points.length > 0) {
-            ctx.moveTo(s.points[0].x, s.points[0].y);
-            for (let i = 1; i < s.points.length; i++) {
-                ctx.lineTo(s.points[i].x, s.points[i].y);
-            }
+            drawSmoothBezierPath(ctx, s.points);
         } else if (s.fromX !== undefined) {
             ctx.moveTo(s.fromX, s.fromY);
             ctx.lineTo(s.toX, s.toY);
         }
-        ctx.strokeStyle = s.color || "#fde047";
-        ctx.globalAlpha = 0.4;
-        ctx.lineWidth = s.size || 18;
-        ctx.lineCap = "square";
+        const vividMap = {
+            "#fde047": "#ffea00",
+            "#86efac": "#00e676",
+            "#f9a8d4": "#ff3d8b",
+            "#7dd3fc": "#00b8ff",
+            "#fdba74": "#ff7300"
+        };
+        const rawColor = (s.color || "#ffea00").toLowerCase();
+        ctx.strokeStyle = vividMap[rawColor] || s.color || "#ffea00";
+        const effOp = (!s.opacity || s.opacity === 0.38) ? 0.60 : s.opacity;
+        ctx.globalAlpha = effOp;
+        ctx.lineWidth = s.size || 20;
+        ctx.lineCap = "round";
         ctx.lineJoin = "round";
         ctx.stroke();
 
     } else if (s.type === "eraser") {
         ctx.beginPath();
         if (s.points && s.points.length > 0) {
-            ctx.moveTo(s.points[0].x, s.points[0].y);
-            for (let i = 1; i < s.points.length; i++) {
-                ctx.lineTo(s.points[i].x, s.points[i].y);
-            }
+            drawSmoothBezierPath(ctx, s.points);
         } else if (s.fromX !== undefined) {
             ctx.moveTo(s.fromX, s.fromY);
             ctx.lineTo(s.toX, s.toY);
         }
         ctx.globalCompositeOperation = "destination-out";
-        ctx.lineWidth = s.size || 24;
+        ctx.lineWidth = s.size || 22;
         ctx.lineCap = "round";
         ctx.lineJoin = "round";
         ctx.stroke();
 
     } else if (s.type === "pen" || !s.type) {
-        ctx.beginPath();
-        if (s.points && s.points.length > 0) {
-            ctx.moveTo(s.points[0].x, s.points[0].y);
-            for (let i = 1; i < s.points.length; i++) {
-                ctx.lineTo(s.points[i].x, s.points[i].y);
-            }
-        } else if (s.fromX !== undefined) {
-            ctx.moveTo(s.fromX, s.fromY);
-            ctx.lineTo(s.toX, s.toY);
-        }
+        const pts = s.points || (s.fromX !== undefined ? [{ x: s.fromX, y: s.fromY }, { x: s.toX, y: s.toY }] : []);
         ctx.strokeStyle = s.color || "#2563eb";
+        ctx.fillStyle = s.color || "#2563eb";
         ctx.globalAlpha = 1.0;
-        ctx.lineWidth = s.size || 3;
         ctx.lineCap = "round";
         ctx.lineJoin = "round";
+
+        if (s.penStyle === "fountain" && s.widths && s.widths.length === pts.length && pts.length >= 2) {
+            for (let i = 1; i < pts.length; i++) {
+                ctx.beginPath();
+                ctx.moveTo(pts[i - 1].x, pts[i - 1].y);
+                ctx.lineTo(pts[i].x, pts[i].y);
+                ctx.lineWidth = Math.max(0.7, (s.widths[i - 1] + s.widths[i]) / 2);
+                ctx.stroke();
+            }
+        } else if (pts.length === 1) {
+            ctx.beginPath();
+            ctx.arc(pts[0].x, pts[0].y, Math.max(1, (s.size || 2.5) / 2), 0, Math.PI * 2);
+            ctx.fill();
+        } else {
+            ctx.beginPath();
+            drawSmoothBezierPath(ctx, pts);
+            ctx.lineWidth = s.size || 2.5;
+            ctx.stroke();
+        }
+
+    } else if (s.type === "line") {
+        ctx.beginPath();
+        ctx.moveTo(s.x, s.y);
+        ctx.lineTo(s.toX, s.toY);
+        ctx.strokeStyle = s.color || "#2563eb";
+        ctx.lineWidth = s.size || 2.5;
+        ctx.lineCap = "round";
         ctx.stroke();
 
     } else if (s.type === "underline") {
@@ -18929,14 +20251,16 @@ function drawSingleStroke(ctx, s) {
         ctx.moveTo(s.x, s.y);
         ctx.lineTo(s.toX, s.y);
         ctx.strokeStyle = s.color || "#ef4444";
-        ctx.lineWidth = 3;
+        ctx.lineWidth = s.size || 3;
+        ctx.lineCap = "round";
         ctx.stroke();
 
     } else if (s.type === "rectangle") {
         ctx.beginPath();
         ctx.rect(s.x, s.y, s.width, s.height);
         ctx.strokeStyle = s.color || "#2563eb";
-        ctx.lineWidth = 3;
+        ctx.lineWidth = s.size || 2.5;
+        ctx.lineJoin = "round";
         ctx.stroke();
 
     } else if (s.type === "circle") {
@@ -18947,16 +20271,24 @@ function drawSingleStroke(ctx, s) {
         const centerY = s.y + s.height / 2;
         ctx.ellipse(centerX, centerY, Math.max(1, radiusX), Math.max(1, radiusY), 0, 0, 2 * Math.PI);
         ctx.strokeStyle = s.color || "#2563eb";
-        ctx.lineWidth = 3;
+        ctx.lineWidth = s.size || 2.5;
         ctx.stroke();
 
     } else if (s.type === "arrow") {
-        drawCanvasArrow(ctx, s.x, s.y, s.toX, s.toY, s.color || "#2563eb");
+        drawCanvasArrow(ctx, s.x, s.y, s.toX, s.toY, s.color || "#2563eb", s.size || 2.5);
 
     } else if (s.type === "text") {
-        ctx.fillStyle = s.color || "#1e293b";
-        ctx.font = `bold ${s.size || 16}px Inter, sans-serif`;
-        ctx.fillText(s.text, s.x, s.y);
+        const fs = s.size || 17;
+        ctx.fillStyle = s.color || "#0f172a";
+        ctx.font = `600 ${fs}px "Cairo", "Outfit", "Inter", sans-serif`;
+        ctx.textBaseline = "alphabetic";
+        const lines = String(s.text || "").split("\n");
+        const isRtl = /[\u0600-\u06FF]/.test(s.text || "");
+        ctx.direction = isRtl ? "rtl" : "ltr";
+        ctx.textAlign = "left";
+        lines.forEach((line, idx) => {
+            ctx.fillText(line, s.x, s.y + idx * fs * 1.38);
+        });
 
     } else if (s.type === "sticker") {
         const w = s.width || 140;
@@ -19016,7 +20348,7 @@ function drawSingleStroke(ctx, s) {
         ctx.fill();
 
         ctx.fillStyle = "#1e293b";
-        ctx.font = "500 13px Outfit, sans-serif";
+        ctx.font = "500 13px 'Cairo', Outfit, sans-serif";
         ctx.textAlign = "left";
         ctx.textBaseline = "top";
 
@@ -19029,16 +20361,17 @@ function drawSingleStroke(ctx, s) {
     ctx.restore();
 }
 
-function drawCanvasArrow(ctx, fromx, fromy, tox, toy, color) {
-    const headlen = 12;
+function drawCanvasArrow(ctx, fromx, fromy, tox, toy, color, lineWidth = 2.5) {
+    const headlen = Math.max(10, lineWidth * 4.2);
     const angle = Math.atan2(toy - fromy, tox - fromx);
     ctx.strokeStyle = color;
     ctx.fillStyle = color;
-    ctx.lineWidth = 3;
+    ctx.lineWidth = lineWidth;
+    ctx.lineCap = "round";
 
     ctx.beginPath();
     ctx.moveTo(fromx, fromy);
-    ctx.lineTo(tox, toy);
+    ctx.lineTo(tox - headlen * 0.55 * Math.cos(angle), toy - headlen * 0.55 * Math.sin(angle));
     ctx.stroke();
 
     ctx.beginPath();
@@ -19200,11 +20533,40 @@ function renderBookDrawerBookmarks() {
     });
 }
 
+function redrawHighlighterLayer(activeHighlightStroke = null) {
+    const hlCanvas = document.getElementById("book-highlighter-canvas");
+    if (!hlCanvas) return;
+    const hctx = hlCanvas.getContext("2d");
+    hctx.clearRect(0, 0, hlCanvas.width, hlCanvas.height);
+
+    const dpr = window.devicePixelRatio || 1.5;
+    const renderScale = (bookState.zoom || 1.0) * dpr;
+
+    hctx.save();
+    hctx.scale(renderScale, renderScale);
+    const annList = bookState.annotations[bookState.currentPage] || [];
+    annList.forEach(stroke => {
+        if (stroke && stroke.type === "highlighter") {
+            drawSingleStroke(hctx, stroke);
+        }
+    });
+    if (activeHighlightStroke) {
+        drawSingleStroke(hctx, activeHighlightStroke);
+    }
+    hctx.restore();
+}
+
 function redrawCurrentPageAnnotations() {
     const animCanvas = document.getElementById("book-annotation-canvas");
     if (!animCanvas) return;
     const ctx = animCanvas.getContext("2d");
     ctx.clearRect(0, 0, animCanvas.width, animCanvas.height);
+
+    const hlCanvas = document.getElementById("book-highlighter-canvas");
+    const hasSeparateHL = Boolean(hlCanvas);
+    if (hasSeparateHL) {
+        redrawHighlighterLayer(null);
+    }
 
     const dpr = window.devicePixelRatio || 1.5;
     const renderScale = (bookState.zoom || 1.0) * dpr;
@@ -19214,15 +20576,19 @@ function redrawCurrentPageAnnotations() {
 
     const page = bookState.currentPage;
     const annList = bookState.annotations[page] || [];
-    annList.forEach((stroke, idx) => {
+    annList.forEach((stroke) => {
+        if (!stroke) return;
+        if (hasSeparateHL && stroke.type === "highlighter") return;
         drawSingleStroke(ctx, stroke);
-        if (bookState.selectedAnnotationIndex === idx) {
-            const bounds = getAnnotationBBox(stroke);
-            drawSelectionBox(ctx, bounds);
-        }
     });
 
     ctx.restore();
+
+    if (bookState.selectedAnnotationIndex !== null && bookState.selectedAnnotationIndex !== undefined) {
+        renderBookSelectionUI();
+    } else if (laserDots.length === 0) {
+        clearBookLiveCanvas();
+    }
 }
 
 function drawSelectionBox(ctx, bounds) {
@@ -19366,20 +20732,7 @@ async function redrawBookCanvas() {
             const viewport = page.getViewport({ scale: scale });
             const displayViewport = page.getViewport({ scale: displayScale });
 
-            if (stack) {
-                stack.style.width = displayViewport.width + "px";
-                stack.style.height = displayViewport.height + "px";
-            }
-
-            pdfCanvas.width = viewport.width;
-            pdfCanvas.height = viewport.height;
-            pdfCanvas.style.width = displayViewport.width + "px";
-            pdfCanvas.style.height = displayViewport.height + "px";
-
-            animCanvas.width = viewport.width;
-            animCanvas.height = viewport.height;
-            animCanvas.style.width = displayViewport.width + "px";
-            animCanvas.style.height = displayViewport.height + "px";
+            syncBookOverlayCanvasSizes(viewport.width, viewport.height, displayViewport.width, displayViewport.height);
 
             const pdfCtx = pdfCanvas.getContext("2d");
             pdfCtx.clearRect(0, 0, viewport.width, viewport.height);
@@ -19397,14 +20750,7 @@ async function redrawBookCanvas() {
         const scaledWidth = Math.round(baseWidth * bookState.zoom);
         const scaledHeight = Math.round(baseHeight * bookState.zoom);
 
-        if (stack) {
-            stack.style.width = scaledWidth + "px";
-            stack.style.height = scaledHeight + "px";
-        }
-        pdfCanvas.width = scaledWidth;
-        pdfCanvas.height = scaledHeight;
-        animCanvas.width = scaledWidth;
-        animCanvas.height = scaledHeight;
+        syncBookOverlayCanvasSizes(scaledWidth, scaledHeight, scaledWidth, scaledHeight);
 
         const pdfCtx = pdfCanvas.getContext("2d");
         pdfCtx.fillStyle = "#ffffff";

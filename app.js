@@ -2230,7 +2230,7 @@ function initRouter() {
             return;
         }
         if (!state.currentUser) {
-            if (wasVpOpen && !rawHash) {
+            if ((targetGroup === "dermatology" && !subView) || (wasVpOpen && !rawHash)) {
                 showLandingPage();
             } else {
                 showAuthOverlay();
